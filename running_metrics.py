@@ -79,12 +79,12 @@ class RunningMetrics:
         recomputes = _counter_delta(counters, self.recompute_counter)
         busy = any(any(before.get(name, {}).values()) for name in (RUNNING, WAITING))
         logging.info(
-            "[全量 P 侧合计] running 平均=%s waiting 平均=%s 抢占=%s 重算=%s 有效样本=%d/%d%s",
+            "[全量 P 侧合计] running 平均=%s waiting 平均=%s 抢占=%s 重算=%s 有效样本=%d/%d（活跃窗口；首尾空闲/不完整裁切 %d）%s",
             "N/A" if running is None else f"{running:.2f}",
             "N/A" if waiting is None else f"{waiting:.2f}",
             "N/A" if preemptions is None else preemptions,
             "N/A" if recomputes is None else recomputes,
-            used, len(samples), " 基线有在途" if busy else "",
+            used, len(samples), len(samples) - used, " 基线有在途" if busy else "",
         )
 
 
