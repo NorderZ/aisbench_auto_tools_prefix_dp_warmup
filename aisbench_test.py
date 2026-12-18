@@ -4,6 +4,7 @@ import argparse
 import re
 import logging
 import subprocess
+from contextlib import nullcontext
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from config import *
@@ -36,6 +37,8 @@ def parse_arguments():
     affinity = parser.add_mutually_exclusive_group()
     affinity.add_argument("--rank_affinity", action="store_true", help="route by X-data-parallel-rank")
     affinity.add_argument("--pod_affinity", action="store_true", help="route directly to ranked POD_INFO endpoints")
+    parser.add_argument("--list-running", action="store_true",
+                        help="summarize running, waiting, preemptions and recompute across POD_INFO during the full test")
     parser.add_argument("--length_mean", type=int, default=None, help="gaussian mean for variable length")
     parser.add_argument("--length_std", type=float, default=None, help="gaussian std for variable length")
     parser.add_argument("--length_min", type=int, default=None, help="min length for uniform range or gaussian clip")
@@ -44,7 +47,10 @@ def parse_arguments():
                         help="clear the corpus usage record (picked_ids.txt) before generating")
     parser.add_argument("--reverse_dataset", action='store_true', default=False,
                         help="generate a reversed-order dataset copy (block = prefix_num)")
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.list_running and args.test_accuracy:
+        parser.error("--list-running 仅用于性能测试")
+    return args
 
 def symlink_force(target, link_name):
     logging.info(f"make symlink: {link_name} ==> {target}")
@@ -108,6 +114,10 @@ def run_prefix_stage(command, affinity, phase, expected_requests):
         return run_affinity_stage(OUTPUT_DIR, DEFAULT_PERFORMANCE_TEST, phase, expected_requests)
     subprocess.run(command, shell=True, check=True)
     return "aisbench.log"
+
+def run_full_stage(command, affinity, expected_requests, running_metrics):
+    with running_metrics.measure() if running_metrics else nullcontext():
+        return run_prefix_stage(command, affinity, "full", expected_requests)
 
 def write_reversed_dataset(src_file, block):
     """按 block 行分块，第 1、3、5… 块整块逆序（首组即逆序），写出副本（只缓冲一块，不整包读入）"""
@@ -367,6 +377,13 @@ if __name__ == '__main__':
     seed = args.seed
     dp = args.dp
     affinity = RankAffinity.from_args(args, POD_INFO, repeat_rate)
+    running_metrics = None
+    if args.list_running:
+        from running_metrics import RunningMetrics
+
+        running_metrics = RunningMetrics(
+            POD_INFO, MODEL_NAME, globals().get("LIST_RUNNING_RECOMPUTE_COUNTER"),
+        )
     length_mean = args.length_mean
     length_std = args.length_std
     length_min = args.length_min
@@ -515,7 +532,7 @@ if __name__ == '__main__':
                                              reverse_dataset=reverse_dataset,
                                              block_size=reverse_block)
             # 执行测试命令
-            stage_log = run_prefix_stage(ais_bench_cmd, affinity, "full", data_num)
+            stage_log = run_full_stage(ais_bench_cmd, affinity, data_num, running_metrics)
             logging.info(f"[完成] 全量数据集测试完成，结果保存在aisbench_result.csv")
             
             query_tokens_new, query_tokens_external_new, hit_tokens_new, hit_tokens_external_new = get_pod_metrics_info(pod_info, affinity=bool(affinity))
@@ -528,7 +545,7 @@ if __name__ == '__main__':
             dst_file = generate_test_dataset(src_file_data, dst_dir,
                                              reverse_dataset=reverse_dataset,
                                              block_size=reverse_block)
-            stage_log = run_prefix_stage(ais_bench_cmd, affinity, "full", data_num)
+            stage_log = run_full_stage(ais_bench_cmd, affinity, data_num, running_metrics)
             logging.info(f"[完成] 全量数据集测试完成，结果保存在aisbench_result.csv")
 
     else:
@@ -540,9 +557,9 @@ if __name__ == '__main__':
         if test_times > 1:
             for test_time in range(test_times):
                 logging.info(f"Execution rounds: {test_time + 1}")
-                subprocess.run(ais_bench_cmd, shell=True, check=True)
+                run_full_stage(ais_bench_cmd, affinity, data_num, running_metrics)
         else:
-            subprocess.run(ais_bench_cmd, shell=True, check=True)
+            run_full_stage(ais_bench_cmd, affinity, data_num, running_metrics)
         logging.info(f"[完成] 全量数据集测试完成，结果保存在aisbench_result.csv")
 
     

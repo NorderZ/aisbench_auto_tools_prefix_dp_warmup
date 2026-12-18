@@ -89,6 +89,7 @@ POD_INFO = []
 | --dp | int | 默认 1。常规模式下为每个前缀的复制份数，亲和模式下为实际 DP 数 |
 | --rank_affinity | bool | 用 `X-data-parallel-rank` 将预热和请求发给指定 rank，默认 false |
 | --pod_affinity | bool | 将预热和请求发往 `POD_INFO` 中对应的 DP 端点，默认 false |
+| --list-running | bool | 全量压测时采集 `POD_INFO` 的引擎状态，输出所有 DP 的合计，默认 false |
 | --reverse_dataset | bool | 按 prefix_num 分块生成回文全量数据集，默认 false |
 | --length_mean | int|输入长度均值|
 | --length_std | int|输入长度标准差|
@@ -320,3 +321,9 @@ python3 aisbench_test.py --dataset_type prefix_cache --prefix_test --pod_affinit
 使用 header 模式时，将示例里的 `--pod_affinity` 替换为 `--rank_affinity`。只跑亲和请求时可省略 `--prefix_test`。亲和模式不支持外部 `--dataset`、`--reverse_dataset` 或 `--test_accuracy`。它依赖 AISBench 保留输入行索引并写出性能请求明细，接口基线为 AISBench `5ea3efc` 和 mmengine 0.10.7。
 
 亲和模式的各阶段日志和 AISBench 产物分别写到 `OUTPUT_DIR/rank-warmup-*` 与 `OUTPUT_DIR/rank-full-*`。阶段退出失败、缺少性能汇总或请求明细缺失、重复或失败时，工具以非零状态退出。两个亲和开关都关闭时，`--dp` 仍表示前缀复制份数，沿用原有运行方式。
+
+## 查看 P 侧 running 和 waiting
+
+在性能命令中追加 `--list-running`，并将 `POD_INFO` 指向 P 侧原始引擎端点、`MODEL_NAME` 设为指标的同名标签。开关可独立于两个亲和选项使用。工具只在全量压测阶段约每秒读取一次 `/metrics`。全量完成后输出一行所有 DP 合计，包括 running/ waiting 的采样平均、抢占次数、重算次数和有效样本数。没有观察到有效活跃窗口时，平均值显示 `N/A`。
+
+抢占按 `vllm:num_preemptions_total` 的阶段差值计算。只有确认现场存在专用的重算尝试 counter 时，才在 `config.py` 中填入其完整名称 `LIST_RUNNING_RECOMPUTE_COUNTER`。未配置或采样不完整时，重算显示 `N/A`。采样读取的是 P 节点的总负载，同一端点上的其他请求也会计入。

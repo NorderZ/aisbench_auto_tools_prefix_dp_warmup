@@ -18,10 +18,10 @@ _LABEL = re.compile(r'\s*([a-zA-Z_][a-zA-Z0-9_]*)="((?:[^"\\]|\\[\\n"])*)"\s*(?:
 _MAX_COUNTER = Decimal('1.7976931348623157e308')
 
 
-def _fetch_metrics(ip_address, port):
+def _fetch_metrics(ip_address, port, timeout=30):
     """获取 /metrics 接口文本"""
     url = f"http://{ip_address}:{port}/metrics"
-    resp = requests.get(url, proxies={"http": None, "https": None}, timeout=30)
+    resp = requests.get(url, proxies={"http": None, "https": None}, timeout=timeout)
     resp.raise_for_status()
     return resp.text
 
