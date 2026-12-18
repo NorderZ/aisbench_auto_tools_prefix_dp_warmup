@@ -86,7 +86,9 @@ POD_INFO = []
 | --repeat_rate| str | 数据集前缀重复率，默认值0.5，支持格式：百分比如 "50%" 或小数如 "0.5" |
 | --prefix_test| bool | 是否在全量数据集测试前，先测试一遍前缀，默认值false|
 | --seed| int | 随机种子，仅适用生成带前缀数据集，不同seed生成的随机token不重复，默认值1 |
-| --dp| int | dp域数量，默认值1 ，保证模型推理时前缀会预热到每个dp域上|
+| --dp | int | 默认 1。常规模式下为每个前缀的复制份数，亲和模式下为实际 DP 数 |
+| --rank_affinity | bool | 用 `X-data-parallel-rank` 将预热和请求发给指定 rank，默认 false |
+| --pod_affinity | bool | 将预热和请求发往 `POD_INFO` 中对应的 DP 端点，默认 false |
 | --reverse_dataset | bool | 按 prefix_num 分块生成回文全量数据集，默认 false |
 | --length_mean | int|输入长度均值|
 | --length_std | int|输入长度标准差|
@@ -297,3 +299,24 @@ b. 发送curl命令
 curl -s http://{ip_address}:{port}/metrics | grep prefix
 ```
 正常情况返回vllm:prefix_cache_queries和vllm:prefix_cache_hits信息
+
+## 按 rank 预热与请求
+
+两种亲和模式互斥，使用工具生成的 `--dataset_type prefix_cache` 数据集。
+
+- `--rank_affinity` 适用于支持 `X-data-parallel-rank` 的服务。沿用 `config.py` 的服务地址，给每条请求加上 rank header。
+- `--pod_affinity` 直接访问 DP 的 HTTP chat API，不发送 rank header。将 `POD_INFO` 按 rank 0 到 rank DP−1 的顺序填写为 `host:port` 或 `[IPv6]:port`，共 `--dp` 个不同地址。请求路径为 `/v1/chat/completions`，缓存指标从相同地址的 `/metrics` 采集。Motor 的 PD 分离部署需填写提供这些接口的 P 侧 DP 端点。
+
+亲和模式下，每个前缀生成一条预热数据，`--prefix_num` 必须是实际 DP 数的正整数倍，`--repeat_rate` 必须大于 0。全量数据按相同顺序循环使用前缀，可以有不足一轮的末尾。加上 `--prefix_test` 时，预热阶段使用 DP 作为全局并发上限，前缀 `i` 只发给 rank `i % dp`。全量阶段按同一规则路由，支持 `--test_type stream` 和 `--test_type text`。预热阶段结束并验证请求结果后才开始全量测试。
+
+例如，DP=8、16 个前缀、16 并发，每个 rank 预热 2 条前缀，处理 8 条全量请求：
+
+```bash
+python3 aisbench_test.py --dataset_type prefix_cache --prefix_test --pod_affinity \
+  --dp 8 --prefix_num 16 --concurrency 16 --data_num 64 \
+  --input_len 4096 --output_len 128 --repeat_rate 1.0 --test_type stream
+```
+
+使用 header 模式时，将示例里的 `--pod_affinity` 替换为 `--rank_affinity`。只跑亲和请求时可省略 `--prefix_test`。亲和模式不支持外部 `--dataset`、`--reverse_dataset` 或 `--test_accuracy`。它依赖 AISBench 保留输入行索引并写出性能请求明细，接口基线为 AISBench `5ea3efc` 和 mmengine 0.10.7。
+
+亲和模式的各阶段日志和 AISBench 产物分别写到 `OUTPUT_DIR/rank-warmup-*` 与 `OUTPUT_DIR/rank-full-*`。阶段退出失败、缺少性能汇总或请求明细缺失、重复或失败时，工具以非零状态退出。两个亲和开关都关闭时，`--dp` 仍表示前缀复制份数，沿用原有运行方式。

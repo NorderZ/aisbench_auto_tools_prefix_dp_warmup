@@ -10,6 +10,7 @@ from config import *
 from generate_dataset import *
 from save_file import get_data, save_csv, save_log
 from cal_prefix_hit_rate import *
+from rank_affinity import RankAffinity, run_affinity_stage
 logging.getLogger().setLevel(logging.INFO)
 
 
@@ -32,6 +33,9 @@ def parse_arguments():
     parser.add_argument("--prefix_test", action='store_true', default=False, help="test prefix dataset firstly")
     parser.add_argument("--seed", type=int, default=1, help="dataset random seed")
     parser.add_argument("--dp", type=int, default=1, help="dp size")
+    affinity = parser.add_mutually_exclusive_group()
+    affinity.add_argument("--rank_affinity", action="store_true", help="route by X-data-parallel-rank")
+    affinity.add_argument("--pod_affinity", action="store_true", help="route directly to ranked POD_INFO endpoints")
     parser.add_argument("--length_mean", type=int, default=None, help="gaussian mean for variable length")
     parser.add_argument("--length_std", type=float, default=None, help="gaussian std for variable length")
     parser.add_argument("--length_min", type=int, default=None, help="min length for uniform range or gaussian clip")
@@ -54,7 +58,7 @@ def symlink_force(target, link_name):
             raise e
 
 def create_gsm8k_dataset(dataset_type, input_len, data_num, model_path, dataset_path, prefix_num, repeat_rate, seed,
-                         length_mean=None, length_std=None, length_min=None, length_max=None):
+                         length_mean=None, length_std=None, length_min=None, length_max=None, *, affinity=None):
     if not os.path.exists(dataset_path):
         logging.warning(f"dataset work path {dataset_path} not exist. creating it automatically.")
         os.makedirs(dataset_path, exist_ok=True)
@@ -62,10 +66,11 @@ def create_gsm8k_dataset(dataset_type, input_len, data_num, model_path, dataset_
 
     base_name = os.path.basename(os.path.normpath(model_path))
     if dataset_type == "prefix_cache":
-        prefix_jsonl_path, dataset_jsonl_path = create_multi_prefix_dataset(model_path,input_len,data_num,dataset_path,1,dp,repeat_rate,seed,prefix_num,
+        prefix_copies = 1 if affinity else dp
+        prefix_jsonl_path, dataset_jsonl_path = create_multi_prefix_dataset(model_path,input_len,data_num,dataset_path,1,prefix_copies,repeat_rate,seed,prefix_num,
                                                                              length_mean, length_std, length_min, length_max)
         logging.info("[完成] 数据集已生成：")
-        logging.info(f"  - 公共前缀：{prefix_jsonl_path}  (行数={dp*prefix_num})")
+        logging.info(f"  - 公共前缀：{prefix_jsonl_path}  (行数={prefix_copies*prefix_num})")
         logging.info(f"  - 数据集：  {dataset_jsonl_path} (行数={data_num})")
         logging.info("[信息] 配置：")
         logging.info(f"  tokens(单条长度)={input_len}, prefix_ratio(前缀重复率)={repeat_rate}")
@@ -97,6 +102,12 @@ def generate_aisbench_command(DEFAULT_PERFORMANCE_TEST):
     else:
         ais_bench_cmd = f"ais_bench --models vllm_api_chat_temp --datasets gsm8k_gen_0_shot_cot_str_perf --mode perf --summarizer {DEFAULT_PERFORMANCE_TEST} --work-dir {OUTPUT_DIR} --debug --num-warmups 0 2>&1 | tee -a aisbench.log | tee -a aisbench_all.log"
     return ais_bench_cmd
+
+def run_prefix_stage(command, affinity, phase, expected_requests):
+    if affinity:
+        return run_affinity_stage(OUTPUT_DIR, DEFAULT_PERFORMANCE_TEST, phase, expected_requests)
+    subprocess.run(command, shell=True, check=True)
+    return "aisbench.log"
 
 def write_reversed_dataset(src_file, block):
     """按 block 行分块，第 1、3、5… 块整块逆序（首组即逆序），写出副本（只缓冲一块，不整包读入）"""
@@ -134,14 +145,13 @@ def generate_test_dataset(src_file, dst_dir, reverse_dataset=False, block_size=1
     symlink_force(src_file, dst_file)
     return dst_file
 
-def save_result(request_rate, npu_num, repeat_rate):
-    aisbench_log_dir = "aisbench.log"
+def save_result(request_rate, npu_num, repeat_rate, aisbench_log_dir="aisbench.log"):
     filename = "aisbench_result.csv"
     ans, log_dir=get_data(aisbench_log_dir,request_rate,npu_num,repeat_rate)
     save_log(aisbench_log_dir, log_dir)
     save_csv(ans, filename)
 
-def modify_aisbench_api(concurrency, output_len, request_rate_param=None):
+def modify_aisbench_api(concurrency, output_len, request_rate_param=None, *, affinity=None):
     if request_rate_param is None:
         request_rate_param = request_rate
     file_default = open("default_api.py", 'r+')
@@ -166,8 +176,11 @@ def modify_aisbench_api(concurrency, output_len, request_rate_param=None):
         if enable_think:
             generation_kwargs = generation_kwargs + ",\n\t\t\tchat_template_kwargs={\"enable_thinking\": True}"
         tt = re.sub("generation_kwargs_for_replace", generation_kwargs.expandtabs(4), tt)
-        print(tt, end='')
+        if not affinity:
+            print(tt, end='')
         file_temp.write(tt)
+    if affinity:
+        file_temp.write(affinity.model_override(stream=api_test_type == "VLLMCustomAPIChatStream"))
     file_default.close()
     file_temp.close()
     symlink_force(
@@ -175,7 +188,7 @@ def modify_aisbench_api(concurrency, output_len, request_rate_param=None):
         os.path.join(WORK_PATH, "ais_bench/benchmark/configs/models/vllm_api/vllm_api_chat_temp.py")
     )
 
-def _fetch_pod_metrics(pod):
+def _fetch_pod_metrics(pod, affinity=False):
     if pod.startswith('['):
         # IPv6 格式: [ip]:port
         ip = pod.split(']:')[0][1:]
@@ -186,13 +199,15 @@ def _fetch_pod_metrics(pod):
     else:
         # IPv4 格式: ip:port
         ip, port = pod.split(":")
+    if affinity and ":" in ip:
+        ip = f"[{ip}]"
     query_token, query_external, hit_token, hit_external = get_prefix_cache_snapshot(ip, port, MODEL_NAME)
     return pod, query_token, query_external, hit_token, hit_external
 
-def get_pod_metrics_info(pod_info):
+def get_pod_metrics_info(pod_info, affinity=False):
     query_tokens, query_tokens_external, hit_tokens, hit_tokens_external = {}, {}, {}, {}
     with ThreadPoolExecutor(max_workers=len(pod_info)) as executor:
-        futures = [executor.submit(_fetch_pod_metrics, pod) for pod in pod_info]
+        futures = [executor.submit(_fetch_pod_metrics, pod, affinity) for pod in pod_info]
         for future in as_completed(futures):
             pod, q_n, q_e, h_n, h_e = future.result()
             query_tokens[pod] = q_n
@@ -351,6 +366,7 @@ if __name__ == '__main__':
     dataset_type = args.dataset_type
     seed = args.seed
     dp = args.dp
+    affinity = RankAffinity.from_args(args, POD_INFO, repeat_rate)
     length_mean = args.length_mean
     length_std = args.length_std
     length_min = args.length_min
@@ -430,7 +446,7 @@ if __name__ == '__main__':
 
     if dataset_path_input == "none":
         src_file_prefix,src_file_data = create_gsm8k_dataset(dataset_type, input_len, data_num, MODEL_PATH, DATASET_PATH, prefix_num, repeat_rate, seed,
-                                                              length_mean, length_std, length_min, length_max)
+                                                              length_mean, length_std, length_min, length_max, affinity=affinity)
     else:
         # 指定数据集路径逻辑
         if not os.path.exists(dataset_path_input):
@@ -456,13 +472,17 @@ if __name__ == '__main__':
     
     # 生成 aisbench 命令
     ais_bench_cmd = generate_aisbench_command(DEFAULT_PERFORMANCE_TEST)
-    logging.info(f"test start, use command: {ais_bench_cmd}")
+    stage_log = "aisbench.log"
+    if not affinity:
+        logging.info(f"test start, use command: {ais_bench_cmd}")
     
     # 执行命令    
     if dataset_type == "prefix_cache":
         # 前缀数据集测试
         if prefix_test:
-            if not POD_INFO:
+            if affinity and affinity.pods:
+                pod_info = affinity.pods
+            elif not POD_INFO:
                 pod_info = [HOST_IP+":"+HOST_PORT]
             else:
                 pod_info = POD_INFO
@@ -470,45 +490,45 @@ if __name__ == '__main__':
             
             logging.info(f"[开始] 前缀数据集测试")
             # 前缀测试: request rate 固定为 0
-            warmup_concurrency = prefix_num if dp == 1 else dp
-            modify_aisbench_api(str(warmup_concurrency), "1", request_rate_param="0")
+            warmup_concurrency = prefix_num if dp == 1 and not affinity else dp
+            modify_aisbench_api(str(warmup_concurrency), "1", request_rate_param="0", affinity=affinity)
             dst_file = generate_test_dataset(src_file_prefix, dst_dir)
 
             # 命中率计算
-            query_tokens, query_tokens_external, hit_tokens, hit_tokens_external = get_pod_metrics_info(pod_info)
+            query_tokens, query_tokens_external, hit_tokens, hit_tokens_external = get_pod_metrics_info(pod_info, affinity=bool(affinity))
 
-            subprocess.run(ais_bench_cmd, shell=True, check=True)
+            warmup_log = run_prefix_stage(ais_bench_cmd, affinity, "warmup", prefix_num)
             logging.info(f"[完成] 前缀数据集测试完成，结果保存在aisbench_result.csv")
 
-            query_tokens_new, query_tokens_external_new, hit_tokens_new, hit_tokens_external_new = get_pod_metrics_info(pod_info)
+            query_tokens_new, query_tokens_external_new, hit_tokens_new, hit_tokens_external_new = get_pod_metrics_info(pod_info, affinity=bool(affinity))
             cal_prefix_hit_info(query_tokens, query_tokens_external, hit_tokens, hit_tokens_external,query_tokens_new,
                                 query_tokens_external_new, hit_tokens_new, hit_tokens_external_new)
             
             # 保存前缀测试结果
-            save_result(0, npu_num, repeat_rate)
+            save_result(0, npu_num, repeat_rate, warmup_log)
             logging.info(f"[开始] 全量数据集测试")
             # 命中率计算
-            query_tokens, query_tokens_external, hit_tokens, hit_tokens_external = get_pod_metrics_info(pod_info)
+            query_tokens, query_tokens_external, hit_tokens, hit_tokens_external = get_pod_metrics_info(pod_info, affinity=bool(affinity))
             
-            modify_aisbench_api(concurrency,str(output_len))
+            modify_aisbench_api(concurrency,str(output_len), affinity=affinity)
             dst_file = generate_test_dataset(src_file_data, dst_dir,
                                              reverse_dataset=reverse_dataset,
                                              block_size=reverse_block)
             # 执行测试命令
-            subprocess.run(ais_bench_cmd, shell=True, check=True)
+            stage_log = run_prefix_stage(ais_bench_cmd, affinity, "full", data_num)
             logging.info(f"[完成] 全量数据集测试完成，结果保存在aisbench_result.csv")
             
-            query_tokens_new, query_tokens_external_new, hit_tokens_new, hit_tokens_external_new = get_pod_metrics_info(pod_info)
+            query_tokens_new, query_tokens_external_new, hit_tokens_new, hit_tokens_external_new = get_pod_metrics_info(pod_info, affinity=bool(affinity))
             cal_prefix_hit_info(query_tokens, query_tokens_external, hit_tokens, hit_tokens_external, query_tokens_new,
                                 query_tokens_external_new, hit_tokens_new, hit_tokens_external_new)
             
         else:
             logging.info(f"[开始] 全量数据集测试")
-            modify_aisbench_api(concurrency,str(output_len))
+            modify_aisbench_api(concurrency,str(output_len), affinity=affinity)
             dst_file = generate_test_dataset(src_file_data, dst_dir,
                                              reverse_dataset=reverse_dataset,
                                              block_size=reverse_block)
-            subprocess.run(ais_bench_cmd, shell=True, check=True)
+            stage_log = run_prefix_stage(ais_bench_cmd, affinity, "full", data_num)
             logging.info(f"[完成] 全量数据集测试完成，结果保存在aisbench_result.csv")
 
     else:
@@ -527,4 +547,4 @@ if __name__ == '__main__':
 
     
     # 保存结果
-    save_result(request_rate, npu_num, repeat_rate)
+    save_result(request_rate, npu_num, repeat_rate, stage_log)

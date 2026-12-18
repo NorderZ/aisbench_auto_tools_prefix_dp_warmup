@@ -1,0 +1,123 @@
+import ipaddress
+import json
+import logging
+import os
+import re
+import subprocess
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+
+
+@dataclass(frozen=True)
+class RankAffinity:
+    dp: int
+    pods: tuple[str, ...]
+
+    @classmethod
+    def from_args(cls, args, pod_info, repeat_rate):
+        if not (args.rank_affinity or args.pod_affinity):
+            return None
+        if args.dataset_type != "prefix_cache" or args.dataset != "none":
+            raise ValueError("亲和模式需要 --dataset_type prefix_cache，并使用工具生成的数据集")
+        if args.reverse_dataset or args.test_accuracy:
+            raise ValueError("亲和模式不支持 --reverse_dataset 或 --test_accuracy")
+        if args.dp < 1 or args.prefix_num < 1 or args.prefix_num % args.dp:
+            raise ValueError("--prefix_num 必须是 --dp 的正整数倍")
+        if args.data_num < 1 or repeat_rate <= 0:
+            raise ValueError("亲和模式需要正数 --data_num 和 --repeat_rate")
+
+        pods = ()
+        if args.pod_affinity:
+            pods = tuple(_pod_authority(pod) for pod in (pod_info or ()))
+            if len(pods) != args.dp or len(set(pods)) != args.dp:
+                raise ValueError("--pod_affinity 要求 POD_INFO 按 rank 顺序提供 --dp 个不同地址")
+        return cls(args.dp, pods)
+
+    def model_override(self, stream):
+        options = dict(dp_size=self.dp, stream=stream)
+        if self.pods:
+            options["dp_endpoints"] = [f"http://{pod}/v1/chat/completions" for pod in self.pods]
+            options["url"] = f"http://{self.pods[0]}"
+        return (
+            "\nfrom rank_affinity_model import VLLMRankAffinityChat\n"
+            f"models[0].update(type=VLLMRankAffinityChat, **{options!r})\n"
+        )
+
+
+def _pod_authority(pod):
+    try:
+        host, _, port = pod.rpartition(":")
+        if not port.isascii() or not port.isdecimal() or not 0 < int(port) < 65536:
+            raise ValueError
+        if host.startswith("[") and host.endswith("]"):
+            if "%" in host:
+                raise ValueError
+            host = f"[{ipaddress.IPv6Address(host[1:-1])}]"
+        elif not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]*", host):
+            raise ValueError
+        else:
+            host = host.lower()
+        return f"{host}:{int(port)}"
+    except (AttributeError, ValueError):
+        raise ValueError(f"POD_INFO 地址无效 {pod!r}，应为 host:port 或 [IPv6]:port") from None
+
+
+def run_affinity_stage(output_dir, summarizer, phase, expected_requests):
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    stage_dir = Path(tempfile.mkdtemp(prefix=f"rank-{phase}-", dir=output_dir))
+    stage_log = stage_dir / "aisbench.log"
+    logging.info("AISBench %s 阶段输出目录 %s", phase, stage_dir)
+    command = [
+        "ais_bench", "--models", "vllm_api_chat_temp",
+        "--datasets", "gsm8k_gen_0_shot_cot_str_perf", "--mode", "perf",
+        "--summarizer", summarizer, "--work-dir", str(stage_dir),
+        "--debug", "--num-warmups", "0",
+    ]
+    env = dict(os.environ)
+    tool_dir = str(Path(__file__).resolve().parent)
+    inherited_path = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, (tool_dir, inherited_path)))
+    with (
+        stage_log.open("w", encoding="utf-8") as phase_output,
+        open("aisbench.log", "a", encoding="utf-8") as run_output,
+        open("aisbench_all.log", "a", encoding="utf-8") as all_output,
+        subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         text=True, encoding="utf-8", errors="replace") as process,
+    ):
+        for line in process.stdout:
+            print(line, end="", flush=True)
+            phase_output.write(line)
+            run_output.write(line)
+            all_output.write(line)
+        if process.wait() != 0:
+            raise RuntimeError(f"AISBench {phase} 退出码为 {process.returncode}，见 {stage_log}")
+
+    _check_stage(stage_dir, phase, expected_requests)
+    return stage_log
+
+
+def _check_stage(stage_dir, phase, expected_requests):
+    details = list(stage_dir.glob("*/performances/*/*_details.jsonl"))
+    if len(details) != 1:
+        raise RuntimeError(f"AISBench {phase} 未生成唯一的请求明细，见 {stage_dir}")
+
+    detail_path, = details
+    stem = detail_path.name.removesuffix("_details.jsonl")
+    failed = detail_path.with_name(f"{stem}_failed.jsonl")
+    if failed.exists() and failed.stat().st_size:
+        raise RuntimeError(f"AISBench {phase} 有请求失败，见 {failed}")
+    completed = set()
+    with detail_path.open(encoding="utf-8") as rows:
+        for row in rows:
+            result = json.loads(row)
+            data_id = result["id"]
+            if (result["success"] is not True or type(data_id) is not int or data_id in completed
+                    or not 0 <= data_id < expected_requests):
+                raise RuntimeError(f"AISBench {phase} 单条请求失败或样本 ID 异常，见 {detail_path}")
+            completed.add(data_id)
+    if len(completed) != expected_requests:
+        raise RuntimeError(f"AISBench {phase} 成功请求 {len(completed)}/{expected_requests}，见 {stage_dir}")
+    if not detail_path.with_name(f"{stem}.json").is_file():
+        raise RuntimeError(f"AISBench {phase} 缺少性能汇总，见 {stage_dir}")
