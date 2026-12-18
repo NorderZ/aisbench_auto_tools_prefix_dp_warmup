@@ -315,7 +315,7 @@ curl -s http://{ip_address}:{port}/metrics | grep prefix
 ```bash
 python3 aisbench_test.py --dataset_type prefix_cache --prefix_test --pod_affinity \
   --dp 8 --prefix_num 16 --concurrency 16 --data_num 64 \
-  --input_len 4096 --output_len 128 --repeat_rate 1.0 --test_type stream
+  --input_len 4096 --output_len 128 --repeat_rate 1.0
 ```
 
 使用 header 模式时，将示例里的 `--pod_affinity` 替换为 `--rank_affinity`。只跑亲和请求时可省略 `--prefix_test`。亲和模式不支持外部 `--dataset`、`--reverse_dataset` 或 `--test_accuracy`。它依赖 AISBench 保留输入行索引并写出性能请求明细，接口基线为 AISBench `5ea3efc` 和 mmengine 0.10.7。

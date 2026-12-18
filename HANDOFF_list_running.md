@@ -4,16 +4,18 @@
 
 ## 先跑一档
 
-沿用现有 86 或 87 的 `config.py` 和实验参数，追加 `--list-running`。其中一档示例：
+沿用现有 86 或 87 的 `config.py` 和实验参数，追加 `--list-running`。下面用协调器入口演示单独开启观测。
 
 ```bash
 python3 -u aisbench_test.py --dataset_type prefix_cache --prefix_test \
-  --pod_affinity --dp 8 --prefix_num 8 --concurrency 8 --data_num 32 \
-  --input_len 131072 --output_len 1024 --repeat_rate 1.0 --test_type stream \
+  --dp 8 --prefix_num 8 --concurrency 8 --data_num 32 \
+  --input_len 131072 --output_len 1024 --repeat_rate 1.0 \
   --list-running
 ```
 
-使用协调器压测时，可沿用原有路由参数，仅追加 `--list-running`。86/87 的 `:11000/metrics` 已读到 `model_name="glm"`、`engine="0"` 的 `vllm:num_requests_running`、`vllm:num_requests_waiting`、`vllm:num_preemptions_total`。已查样本没有重算尝试计数。后续按当前部署核对每个 `POD_INFO` 端点的角色、模型名和指标，确认全组覆盖。若压测环境设置了代理，将这些端点加入 `NO_PROXY`。
+`-u` 是可选的 Python 参数，关闭标准输出和标准错误的缓冲，便于实时看日志。`--test_type` 默认是 `stream`，需要非流式时才指定 `--test_type text`。如果原命令使用亲和路由，也可以直接追加 `--list-running`。
+
+86/87 的 `:11000/metrics` 已读到 `model_name="glm"`、`engine="0"` 的 `vllm:num_requests_running`、`vllm:num_requests_waiting`、`vllm:num_preemptions_total`。已查样本没有重算尝试计数。后续按当前部署核对每个 `POD_INFO` 端点的角色、模型名和指标，确认全组覆盖。若压测环境设置了代理，将这些端点加入 `NO_PROXY`。
 
 ## 预期日志与验证
 
