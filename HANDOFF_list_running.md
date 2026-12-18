@@ -1,6 +1,32 @@
 # `--list-running` 初版接力
 
-同一分支包含 rank/pod 亲和与本次观测开关。运行时可独立开启观测，无需启用亲和路由。打开开关后，`POD_INFO` 只填要观测的实际 P 侧 vLLM 端点，`MODEL_NAME` 要与端点指标标签一致。混部引擎的结果代表该引擎的总负载。
+## 从哪里接手
+
+| 项目 | 当前信息 |
+| --- | --- |
+| 仓库 | [NorderZ/aisbench_auto_tools_prefix_dp_warmup](https://github.com/NorderZ/aisbench_auto_tools_prefix_dp_warmup) |
+| 接力分支 | `dev/rank-affinity-minimal-20261218` |
+| 本地工作目录 | `/Users/norman/Documents/agent_file/codex_space/hanbao_1/rank_affinity_review_20261218/implementation` |
+| 代码提交 | `05bb198` 实现 `--list-running`，`bbab506` 实现 rank/pod 亲和，基线为 `1d638ca` |
+| 分支位置 | 本地工作目录。GitHub 地址是上游来源，当前接力分支尚未推送。 |
+
+同机接力可直接进入工作目录，先确认当前分支和提交，再配置 `POD_INFO` 运行压测。
+
+```bash
+cd /Users/norman/Documents/agent_file/codex_space/hanbao_1/rank_affinity_review_20261218/implementation
+git branch --show-current
+git log -4 --oneline
+```
+
+如果要在另一台机器上检出，可从本地目录导出 Git bundle，将文件传给接力方，再从该文件克隆分支。
+
+```bash
+git bundle create /tmp/aisbench-rank-affinity.bundle dev/rank-affinity-minimal-20261218
+# 在收到 bundle 的机器运行
+git clone --branch dev/rank-affinity-minimal-20261218 /path/to/aisbench-rank-affinity.bundle aisbench-review
+```
+
+运行时可单独开启 `--list-running`。打开开关后，`POD_INFO` 只填要观测的实际 P 侧 vLLM 端点，`MODEL_NAME` 要与端点指标标签一致。混部引擎的结果代表该引擎的总负载。
 
 ## 先跑一档
 
