@@ -13,10 +13,11 @@ from pathlib import Path
 class RankAffinity:
     dp: int
     pods: tuple[str, ...]
+    rank_header: bool
 
     @classmethod
     def from_args(cls, args, pod_info, repeat_rate):
-        if not (args.rank_affinity or args.pod_affinity):
+        if not (args.affinity or args.rank_affinity or args.pod_affinity):
             return None
         if args.dataset_type != "prefix_cache" or args.dataset != "none":
             raise ValueError("亲和模式需要 --dataset_type prefix_cache，并使用工具生成的数据集")
@@ -27,18 +28,23 @@ class RankAffinity:
         if args.data_num < 1 or repeat_rate <= 0:
             raise ValueError("亲和模式需要正数 --data_num 和 --repeat_rate")
 
-        pods = ()
-        if args.pod_affinity:
-            pods = tuple(_pod_authority(pod) for pod in (pod_info or ()))
-            if len(pods) != args.dp or len(set(pods)) != args.dp:
-                raise ValueError("--pod_affinity 要求 POD_INFO 按 rank 顺序提供 --dp 个不同地址")
-        return cls(args.dp, pods)
+        if args.rank_affinity:
+            return cls(args.dp, (), rank_header=True)
+
+        pods = tuple(_pod_authority(pod) for pod in (pod_info or ()))
+        if len(set(pods)) != len(pods):
+            raise ValueError("POD_INFO 不能包含重复地址")
+        if (args.pod_affinity or len(pods) > 1) and len(pods) != args.dp:
+            raise ValueError("按地址直连各 DP 时，POD_INFO 必须按 rank 顺序配置 --dp 个不同地址")
+        rank_header = not args.pod_affinity and len(pods) <= 1 and args.dp > 1
+        return cls(args.dp, pods, rank_header)
 
     def model_override(self, stream):
-        options = dict(dp_size=self.dp, stream=stream)
+        options = dict(dp_size=self.dp, stream=stream, rank_header=self.rank_header)
         if self.pods:
-            options["dp_endpoints"] = [f"http://{pod}/v1/chat/completions" for pod in self.pods]
             options["url"] = f"http://{self.pods[0]}"
+            if len(self.pods) > 1:
+                options["dp_endpoints"] = [f"http://{pod}/v1/chat/completions" for pod in self.pods]
         return (
             "\nfrom rank_affinity_model import VLLMRankAffinityChat\n"
             f"models[0].update(type=VLLMRankAffinityChat, **{options!r})\n"

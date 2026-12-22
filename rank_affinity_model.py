@@ -6,7 +6,7 @@ from ais_bench.benchmark.registry import MODELS
 
 @MODELS.register_module()
 class VLLMRankAffinityChat(VLLMCustomAPIChat):
-    def __init__(self, *args, dp_size, dp_endpoints=(), **kwargs):
+    def __init__(self, *args, dp_size, dp_endpoints=(), rank_header=True, **kwargs):
         if type(dp_size) is not int or dp_size < 1:
             raise ValueError("dp_size must be a positive integer")
         if dp_endpoints and len(dp_endpoints) != dp_size:
@@ -14,6 +14,7 @@ class VLLMRankAffinityChat(VLLMCustomAPIChat):
         super().__init__(*args, **kwargs)
         self.dp_size = dp_size
         self.dp_endpoints = tuple(dp_endpoints)
+        self.rank_header = rank_header
 
     def _request_model(self, output):
         data_id = getattr(output, "data_id", None)
@@ -25,7 +26,7 @@ class VLLMRankAffinityChat(VLLMCustomAPIChat):
         model.headers = self.headers.copy()
         if self.dp_endpoints:
             model.url = self.dp_endpoints[rank]
-        else:
+        elif self.rank_header:
             model.headers["X-data-parallel-rank"] = str(rank)
         return model
 

@@ -100,7 +100,8 @@ def fake_tool():
         DATASET_PATH=str(Path("datasets").resolve()), WORK_PATH=str(Path("benchmark").resolve()),
         MODEL_NAME="test", MODEL_PATH=str(Path.cwd()), HOST_IP="127.0.0.1",
         HOST_PORT="8000", URL="", API_KEY="test", OUTPUT_DIR="./output",
-        DEFAULT_PERFORMANCE_TEST="default_perf", POD_INFO=["127.0.0.1:8100", "[::1]:8101"],
+        DEFAULT_PERFORMANCE_TEST="default_perf",
+        POD_INFO=json.loads(os.environ.get("TEST_POD_INFO", '["127.0.0.1:8100", "[::1]:8101"]')),
     )
     metrics = types.ModuleType("cal_prefix_hit_rate")
     metrics.get_prefix_cache_snapshot = lambda *args: ({}, {}, {}, {})
@@ -113,7 +114,7 @@ def fake_tool():
 
 
 class RankAffinityTest(unittest.TestCase):
-    def run_cli(self, *flags, failure="", warmup=True):
+    def run_cli(self, *flags, failure="", warmup=True, pods=None):
         with tempfile.TemporaryDirectory() as directory:
             cwd = Path(directory)
             shutil.copy2(ROOT / "default_api.py", cwd)
@@ -126,6 +127,8 @@ class RankAffinityTest(unittest.TestCase):
             bench.chmod(0o755)
             env = dict(os.environ, PATH=f"{cwd}{os.pathsep}{os.environ['PATH']}",
                        TEST_WARMUP_FAILURE=failure)
+            if pods is not None:
+                env["TEST_POD_INFO"] = json.dumps(pods)
             env.pop("PYTHONPATH", None)
             phase_flags = ["--prefix_test"] if warmup else []
             result = subprocess.run(
@@ -139,7 +142,7 @@ class RankAffinityTest(unittest.TestCase):
             return result, [json.loads(line) for line in trace.read_text().splitlines()] if trace.exists() else []
 
     def test_pod_stream_routes_matching_prefixes_to_matching_endpoints(self):
-        result, calls = self.run_cli("--pod_affinity")
+        result, calls = self.run_cli("--affinity")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         warmup, full = calls
         self.assertEqual((warmup["batch_size"], full["batch_size"]), (2, 4))
@@ -159,6 +162,28 @@ class RankAffinityTest(unittest.TestCase):
             self.assertEqual(row, [f"prefix-{index % 4}", "http://127.0.0.1:8000/v1/chat/completions",
                                    str(index % 2), "text"])
             self.assertEqual(row, warmup["routes"][index % 4])
+
+    def test_affinity_auto_routes_zero_or_one_pod_through_one_endpoint(self):
+        for pods, address in (([], "127.0.0.1:8000"), (["[::1]:8101"], "[::1]:8101")):
+            with self.subTest(pods=pods):
+                result, calls = self.run_cli("--affinity", pods=pods)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                warmup, full = calls
+                for index, route in enumerate(full["routes"]):
+                    self.assertEqual(route, [
+                        f"prefix-{index % 4}", f"http://{address}/v1/chat/completions",
+                        str(index % 2), "stream",
+                    ])
+                    self.assertEqual(route, warmup["routes"][index % 4])
+
+    def test_affinity_single_dp_uses_pod_without_header(self):
+        result, calls = self.run_cli("--affinity", "--dp", "1", pods=["127.0.0.1:8100"])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for stage in calls:
+            self.assertTrue(all(
+                row[1:3] == ["http://127.0.0.1:8100/v1/chat/completions", None]
+                for row in stage["routes"]
+            ))
 
     def test_legacy_mode_keeps_prefix_replication_and_default_model(self):
         result, calls = self.run_cli()
@@ -201,12 +226,13 @@ class RankAffinityTest(unittest.TestCase):
     def test_pod_validation_normalizes_addresses_and_rejects_duplicates(self):
         from rank_affinity import RankAffinity
 
-        args = argparse.Namespace(rank_affinity=False, pod_affinity=True, dp=2, prefix_num=4,
+        args = argparse.Namespace(affinity=True, rank_affinity=False, pod_affinity=False, dp=2, prefix_num=4,
                                   data_num=10, dataset_type="prefix_cache", dataset="none",
                                   reverse_dataset=False, test_accuracy=False)
         config = RankAffinity.from_args(args, ["Host1:8080", "[0:0:0:0:0:0:0:1]:8080"], 1)
         self.assertEqual(config.pods, ("host1:8080", "[::1]:8080"))
-        for invalid in (["[::1]:8080", "[0:0:0:0:0:0:0:1]:8080"], ["::1:8080", "host:8080"]):
+        for invalid in (["[::1]:8080", "[0:0:0:0:0:0:0:1]:8080"], ["::1:8080", "host:8080"],
+                        ["pod-a:8080", "pod-b:8080", "pod-c:8080"]):
             with self.subTest(pods=invalid), self.assertRaises(ValueError):
                 RankAffinity.from_args(args, invalid, 1)
 

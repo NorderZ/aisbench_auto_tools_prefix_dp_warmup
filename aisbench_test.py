@@ -34,8 +34,10 @@ def parse_arguments():
     parser.add_argument("--seed", type=int, default=1, help="dataset random seed")
     parser.add_argument("--dp", type=int, default=1, help="dp size")
     affinity = parser.add_mutually_exclusive_group()
-    affinity.add_argument("--rank_affinity", action="store_true", help="route by X-data-parallel-rank")
-    affinity.add_argument("--pod_affinity", action="store_true", help="route directly to ranked POD_INFO endpoints")
+    affinity.add_argument("--affinity", action="store_true",
+                          help="keep each prefix on its rank using the inference endpoint or POD_INFO")
+    affinity.add_argument("--rank_affinity", action="store_true", help=argparse.SUPPRESS)
+    affinity.add_argument("--pod_affinity", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--list-running", action="store_true",
                         help="summarize running, waiting, preemptions and recompute across POD_INFO during the full test")
     parser.add_argument("--length_mean", type=int, default=None, help="gaussian mean for variable length")
@@ -446,6 +448,9 @@ if __name__ == '__main__':
     logging.info(f"dataset type: {dataset_type}")
     logging.info(f"seed: {seed}")
     logging.info(f"dp size: {dp}")
+    if affinity:
+        logging.info("亲和路由 rank header=%s，推理端点=%s",
+                     affinity.rank_header, affinity.pods or "config.py 默认推理入口")
     logging.info(f"length_mean: {length_mean}")
     logging.info(f"length_std: {length_std}")
     logging.info(f"length_min: {length_min}")
