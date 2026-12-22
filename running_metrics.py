@@ -1,12 +1,13 @@
 import logging
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
 from decimal import Decimal
+from pathlib import Path
 from threading import Event, Thread
-from time import monotonic
+from time import perf_counter
 
 from cal_prefix_hit_rate import _fetch_metrics, _parse_labels, _SAMPLE
 from rank_affinity import _pod_authority
+from stable_window import stable_window
 
 
 RUNNING = "vllm:num_requests_running"
@@ -16,7 +17,7 @@ INTERVAL = 1.0
 
 
 class RunningMetrics:
-    def __init__(self, pods, model_name, recompute_counter=None):
+    def __init__(self, pods, model_name, recompute_counter=None, *, max_concurrency):
         self.pods = tuple(dict.fromkeys(_pod_authority(pod) for pod in (pods or ())))
         if not self.pods or not model_name:
             raise ValueError("--list-running 需要在 config.py 中配置 POD_INFO 和 MODEL_NAME")
@@ -26,6 +27,7 @@ class RunningMetrics:
         ):
             raise ValueError("LIST_RUNNING_RECOMPUTE_COUNTER 必须是单独统计抢占后重算尝试的 counter")
         self.model_name = model_name
+        self.max_concurrency = max_concurrency
         self.recompute_counter = recompute_counter
         self.names = (RUNNING, WAITING, PREEMPTIONS)
         if recompute_counter:
@@ -48,8 +50,9 @@ class RunningMetrics:
             for name in self.names if all(samples.get(name) for samples in per_pod)
         }
 
-    @contextmanager
-    def measure(self):
+    def measure(self, run_stage):
+        shared_log = Path("aisbench.log")
+        offset = shared_log.stat().st_size if shared_log.exists() else 0
         samples = []
         stop = Event()
         with ThreadPoolExecutor(max_workers=len(self.pods)) as pool:
@@ -57,35 +60,48 @@ class RunningMetrics:
 
             def poll():
                 while not stop.is_set():
-                    start = monotonic()
+                    start = perf_counter()
                     snapshot = self._snapshot(pool)
-                    samples.append((monotonic(), snapshot))
-                    stop.wait(max(0, INTERVAL - (monotonic() - start)))
+                    samples.append((perf_counter(), snapshot))
+                    stop.wait(max(0, INTERVAL - (perf_counter() - start)))
 
             worker = Thread(target=poll, name="engine-load-metrics")
+            started = perf_counter()
             worker.start()
             try:
-                yield
+                stage_log = run_stage()
             finally:
-                ended = monotonic()
+                ended = perf_counter()
                 stop.set()
                 worker.join()
             after = self._snapshot(pool)
 
         samples = [(timestamp, snapshot) for timestamp, snapshot in samples if timestamp <= ended]
-        running, waiting, used = _averages(samples)
+        window = None
+        try:
+            log_offset = offset if Path(stage_log) == shared_log else 0
+            candidate = stable_window(stage_log, log_offset, self.max_concurrency)
+            if started <= candidate[0] < candidate[1] <= ended:
+                window = candidate
+        except Exception:
+            logging.debug("AISBench 稳态窗口不可用", exc_info=True)
+
+        running, waiting, coverage = _averages(samples, window) if window else (None, None, 0)
+        duration = f"{coverage:.1f}/{window[1] - window[0]:.1f}s" if window else "N/A"
         counters = [before, *(snapshot for _, snapshot in samples), after]
         preemptions = _counter_delta(counters, PREEMPTIONS)
         recomputes = _counter_delta(counters, self.recompute_counter)
         busy = any(any(before.get(name, {}).values()) for name in (RUNNING, WAITING))
         logging.info(
-            "[全量 P 侧合计] running 平均=%s waiting 平均=%s 抢占=%s 重算=%s 有效样本=%d/%d（活跃窗口；首尾空闲/不完整裁切 %d）%s",
+            "[P 侧合计] 稳态 running 平均=%s waiting 平均=%s 覆盖=%s 全量抢占=%s 全量重算=%s%s",
             "N/A" if running is None else f"{running:.2f}",
             "N/A" if waiting is None else f"{waiting:.2f}",
+            duration,
             "N/A" if preemptions is None else preemptions,
             "N/A" if recomputes is None else recomputes,
-            used, len(samples), len(samples) - used, " 基线有在途" if busy else "",
+            " 基线有在途" if busy else "",
         )
+        return stage_log
 
 
 def _parse_snapshot(text, names, model_name):
@@ -110,8 +126,8 @@ def _parse_snapshot(text, names, model_name):
     return {name: series for name, series in values.items() if name not in duplicates}
 
 
-def _averages(samples):
-    # Select complete rounds on the same set of engines, then trim idle startup and shutdown.
+def _averages(samples, window):
+    # Weight complete intervals whose starting readings are inside the client window.
     totals = {}
     expected_engines = None
     for index, (_, snapshot) in enumerate(samples):
@@ -121,22 +137,17 @@ def _averages(samples):
                 expected_engines = running.keys()
             if running.keys() == expected_engines:
                 totals[index] = (sum(running.values()), sum(waiting.values()))
-    active = [index for index, counts in totals.items() if any(counts)]
-    if not active:
-        return None, None, 0
-
-    first, last = active[0], active[-1]
     spans = []
-    for index in range(first, min(last + 1, len(samples) - 1)):
-        dt = samples[index + 1][0] - samples[index][0]
-        if index in totals and index + 1 in totals and 0 < dt <= 2 * INTERVAL:
-            spans.append((dt, *totals[index]))
+    for index, ((start, _), (end, _)) in enumerate(zip(samples, samples[1:])):
+        if index not in totals or index + 1 not in totals:
+            continue
+        if window[0] <= start < window[1] and 0 < end - start <= 2 * INTERVAL:
+            spans.append((min(end, window[1]) - start, *totals[index]))
     coverage = sum(dt for dt, _, _ in spans)
-    used = sum(first <= index <= last for index in totals)
     if not coverage:
-        return None, None, used
+        return None, None, 0
     return (sum(dt * running for dt, running, _ in spans) / coverage,
-            sum(dt * waiting for dt, _, waiting in spans) / coverage, used)
+            sum(dt * waiting for dt, _, waiting in spans) / coverage, coverage)
 
 
 def _counter_delta(snapshots, name):

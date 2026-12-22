@@ -4,7 +4,6 @@ import argparse
 import re
 import logging
 import subprocess
-from contextlib import nullcontext
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from config import *
@@ -116,8 +115,10 @@ def run_prefix_stage(command, affinity, phase, expected_requests):
     return "aisbench.log"
 
 def run_full_stage(command, affinity, expected_requests, running_metrics):
-    with running_metrics.measure() if running_metrics else nullcontext():
+    def run_stage():
         return run_prefix_stage(command, affinity, "full", expected_requests)
+
+    return running_metrics.measure(run_stage) if running_metrics else run_stage()
 
 def write_reversed_dataset(src_file, block):
     """按 block 行分块，第 1、3、5… 块整块逆序（首组即逆序），写出副本（只缓冲一块，不整包读入）"""
@@ -383,6 +384,7 @@ if __name__ == '__main__':
 
         running_metrics = RunningMetrics(
             POD_INFO, MODEL_NAME, globals().get("LIST_RUNNING_RECOMPUTE_COUNTER"),
+            max_concurrency=concurrency,
         )
     length_mean = args.length_mean
     length_std = args.length_std

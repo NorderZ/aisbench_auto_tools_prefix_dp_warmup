@@ -5,10 +5,9 @@
 | 项目 | 当前信息 |
 | --- | --- |
 | 仓库 | [NorderZ/aisbench_auto_tools_prefix_dp_warmup](https://github.com/NorderZ/aisbench_auto_tools_prefix_dp_warmup) |
-| 接力分支 | `dev/rank-affinity-minimal-20261218` |
+| 接力分支 | `dev/list-running-stable-window` |
 | 本地工作目录 | `/Users/norman/Documents/agent_file/codex_space/hanbao_1/rank_affinity_review_20261218/implementation` |
-| 代码提交 | `05bb198` 实现 `--list-running`，`bbab506` 实现 rank/pod 亲和，基线为 `1d638ca` |
-| 分支位置 | 本地工作目录。GitHub 地址是上游来源，当前接力分支尚未推送。 |
+| 开发基线 | `dev/rank-affinity-minimal-20261218 @ de0f78b` |
 
 同机接力可直接进入工作目录，先确认当前分支和提交，再配置 `POD_INFO` 运行压测。
 
@@ -21,9 +20,9 @@ git log -4 --oneline
 如果要在另一台机器上检出，可从本地目录导出 Git bundle，将文件传给接力方，再从该文件克隆分支。
 
 ```bash
-git bundle create /tmp/aisbench-rank-affinity.bundle dev/rank-affinity-minimal-20261218
+git bundle create /tmp/aisbench-list-running-stable.bundle dev/list-running-stable-window
 # 在收到 bundle 的机器运行
-git clone --branch dev/rank-affinity-minimal-20261218 /path/to/aisbench-rank-affinity.bundle aisbench-review
+git clone --branch dev/list-running-stable-window /path/to/aisbench-list-running-stable.bundle aisbench-review
 ```
 
 运行时可单独开启 `--list-running`。打开开关后，`POD_INFO` 只填要观测的实际 P 侧 vLLM 端点，`MODEL_NAME` 要与端点指标标签一致。混部引擎的结果代表该引擎的总负载。
@@ -46,14 +45,14 @@ python3 -u aisbench_test.py --dataset_type prefix_cache --prefix_test \
 ## 预期日志与验证
 
 ```text
-[全量 P 侧合计] running 平均=5.20 waiting 平均=1.10 抢占=0 重算=N/A 有效样本=18/23
+[P 侧合计] 稳态 running 平均=5.20 waiting 平均=1.10 覆盖=76.0/80.0s 全量抢占=0 全量重算=N/A
 ```
 
 1. 保留 `--prefix_test` 跑一轮。新增监控只在 full 子进程边界内启动，预热结束时没有这行合计，full 成功退出后才出一行。原有 HBM 命中率采集照常执行。
-2. 比较 C=8 与较高一档。每轮采样先把所有配置端点和 engine 相加，再取首个至最后一个观测到活跃的区间内的时间加权平均。首尾空闲用于裁切，不依赖 AISBench 的输出日志抽取精确发压时间，因此结果是约 1 秒粒度的活跃窗口估计。短跑可能显示 `N/A`。有在途基线时会在同一行提示，表示合计可能包含其他流量。
+2. 比较 C=8 与较高一档。保持原 summarizer，核对原表格和压测命令。工具在 full 完成后从本轮请求明细读打点，调用 AISBench 选稳态窗口，只使用窗口内采到的引擎状态。窗口开始到第一个有效样本之间的时间不参与平均。若未形成稳态窗口，或没有有效采样区间，稳态平均显示 `N/A`。有在途基线时会在同一行提示，表示合计可能包含其他流量。
 3. 核对抢占与重算。抢占取每个 engine 的阶段边界计数差后求和，缺失或观测到重置时显示 `N/A`。重算默认 `N/A`。只有现场确认存在独立、累积的重算尝试 counter 时，才设置 `LIST_RUNNING_RECOMPUTE_COUNTER` 为其完整指标名。不要用抢占次数或 `vllm:prompt_tokens_recomputed_total` 代填。PD 分离需要追查 D 侧抢占导致的回 P 重算时，在 D 或 Motor 侧核对相应事件。
 4. 对照同一时间窗的原始 `/metrics`。抓取失败保守地使该轮或该计数无效。初版只保存终端合计到原有日志，对照联调若需要原始时序，由接力方临时在外部并行采集。
 
 ## 验证边界
 
-已跑标准库冒烟，覆盖 full 阶段边界、模型过滤、全 DP 合计、counter 重置及重算缺失。已有 7 个亲和离线用例通过。本次只对 86/87 做只读指标探测，未运行真机压测。共享环境上的全组指标覆盖、采样开销及 C=8/C=16 的曲线由接力联调确认。
+旧版本的只读指标探测和 86 号机 C8 日志覆盖原活跃期统计。稳态窗口版本需用真机的 full 请求明细核对窗口和采样覆盖率。建议并排观察低负载、P 排队、D 限速三种情况，分开解读客户端并发和引擎负载。
