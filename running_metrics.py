@@ -1,3 +1,4 @@
+import json
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
@@ -6,8 +7,9 @@ from threading import Event, Thread
 from time import perf_counter
 
 from cal_prefix_hit_rate import _fetch_metrics, _parse_labels, _SAMPLE
+from load_phases import LoadSpan, format_load_summary, load_phases
 from rank_affinity import _pod_authority
-from stable_window import stable_window
+from request_window import request_window
 
 
 RUNNING = "vllm:num_requests_running"
@@ -17,7 +19,7 @@ INTERVAL = 1.0
 
 
 class RunningMetrics:
-    def __init__(self, pods, model_name, recompute_counter=None, *, max_concurrency):
+    def __init__(self, pods, model_name, recompute_counter=None):
         self.pods = tuple(dict.fromkeys(_pod_authority(pod) for pod in (pods or ())))
         if not self.pods or not model_name:
             raise ValueError("--list-running 需要在 config.py 中配置 POD_INFO 和 MODEL_NAME")
@@ -27,7 +29,6 @@ class RunningMetrics:
         ):
             raise ValueError("LIST_RUNNING_RECOMPUTE_COUNTER 必须是单独统计抢占后重算尝试的 counter")
         self.model_name = model_name
-        self.max_concurrency = max_concurrency
         self.recompute_counter = recompute_counter
         self.names = (RUNNING, WAITING, PREEMPTIONS)
         if recompute_counter:
@@ -77,30 +78,25 @@ class RunningMetrics:
             after = self._snapshot(pool)
 
         samples = [(timestamp, snapshot) for timestamp, snapshot in samples if timestamp <= ended]
-        window = None
+        ramp = platform = None
+        reason = "请求时间窗不可用"
         try:
             log_offset = offset if Path(stage_log) == shared_log else 0
-            candidate = stable_window(stage_log, log_offset, self.max_concurrency)
-            if started <= candidate[0] < candidate[1] <= ended:
-                window = candidate
+            detail_path, window = request_window(stage_log, log_offset)
+            if started <= window[0] < window[1] <= ended:
+                totals = _aggregate_samples(samples)
+                spans = _load_spans(totals, window)
+                ramp, platform = load_phases(spans)
+                reason = None if platform else "未观测到持续平台" if spans else "缺少有效引擎采样"
+                _save_samples(detail_path, totals, window)
         except Exception:
-            logging.debug("AISBench 稳态窗口不可用", exc_info=True)
-
-        running, waiting, coverage = _averages(samples, window) if window else (None, None, 0)
-        duration = f"{coverage:.1f}/{window[1] - window[0]:.1f}s" if window else "N/A"
+            logging.debug("引擎爬坡或平台统计不可用", exc_info=True)
         counters = [before, *(snapshot for _, snapshot in samples), after]
         preemptions = _counter_delta(counters, PREEMPTIONS)
         recomputes = _counter_delta(counters, self.recompute_counter)
         busy = any(any(before.get(name, {}).values()) for name in (RUNNING, WAITING))
-        logging.info(
-            "[P 侧合计] 稳态 running 平均=%s waiting 平均=%s 覆盖=%s 全量抢占=%s 全量重算=%s%s",
-            "N/A" if running is None else f"{running:.2f}",
-            "N/A" if waiting is None else f"{waiting:.2f}",
-            duration,
-            "N/A" if preemptions is None else preemptions,
-            "N/A" if recomputes is None else recomputes,
-            " 基线有在途" if busy else "",
-        )
+        for line in format_load_summary(ramp, platform, preemptions, recomputes, reason=reason, busy=busy):
+            logging.info("%s", line)
         return stage_log
 
 
@@ -126,28 +122,39 @@ def _parse_snapshot(text, names, model_name):
     return {name: series for name, series in values.items() if name not in duplicates}
 
 
-def _averages(samples, window):
-    # Weight complete intervals whose starting readings are inside the client window.
-    totals = {}
+def _aggregate_samples(samples):
+    totals = []
     expected_engines = None
-    for index, (_, snapshot) in enumerate(samples):
+    for timestamp, snapshot in samples:
+        counts = None
         running, waiting = snapshot.get(RUNNING), snapshot.get(WAITING)
         if running and waiting and running.keys() == waiting.keys():
             if expected_engines is None:
                 expected_engines = running.keys()
             if running.keys() == expected_engines:
-                totals[index] = (sum(running.values()), sum(waiting.values()))
+                counts = (sum(running.values()), sum(waiting.values()))
+        totals.append((timestamp, counts))
+    return totals
+
+
+def _load_spans(totals, window):
     spans = []
-    for index, ((start, _), (end, _)) in enumerate(zip(samples, samples[1:])):
-        if index not in totals or index + 1 not in totals:
-            continue
-        if window[0] <= start < window[1] and 0 < end - start <= 2 * INTERVAL:
-            spans.append((min(end, window[1]) - start, *totals[index]))
-    coverage = sum(dt for dt, _, _ in spans)
-    if not coverage:
-        return None, None, 0
-    return (sum(dt * running for dt, running, _ in spans) / coverage,
-            sum(dt * waiting for dt, _, waiting in spans) / coverage, coverage)
+    for (start, counts), (end, next_counts) in zip(totals, totals[1:]):
+        if (counts is not None and next_counts is not None
+                and window[0] <= start < window[1] and 0 < end - start <= 2 * INTERVAL):
+            spans.append(LoadSpan(start, min(end, window[1]), *counts))
+    return spans
+
+
+def _save_samples(detail_path, totals, window):
+    path = detail_path.with_name("engine_load_samples.jsonl")
+    with path.open("w", encoding="utf-8") as output:
+        print(json.dumps({"drain_start_s": window[1] - window[0]}), file=output)
+        for timestamp, counts in totals:
+            running, waiting = counts if counts is not None else (None, None)
+            print(json.dumps({
+                "seconds": timestamp - window[0], "running": running, "waiting": waiting,
+            }), file=output)
 
 
 def _counter_delta(snapshots, name):

@@ -384,7 +384,6 @@ if __name__ == '__main__':
 
         running_metrics = RunningMetrics(
             POD_INFO, MODEL_NAME, globals().get("LIST_RUNNING_RECOMPUTE_COUNTER"),
-            max_concurrency=concurrency,
         )
     length_mean = args.length_mean
     length_std = args.length_std

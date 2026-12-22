@@ -89,7 +89,7 @@ POD_INFO = []
 | --dp | int | 默认 1。常规模式下为每个前缀的复制份数，亲和模式下为实际 DP 数 |
 | --rank_affinity | bool | 用 `X-data-parallel-rank` 将预热和请求发给指定 rank，默认 false |
 | --pod_affinity | bool | 将预热和请求发往 `POD_INFO` 中对应的 DP 端点，默认 false |
-| --list-running | bool | 全量压测时采集 `POD_INFO` 的引擎状态，输出稳态 running/waiting 和全量事件数，默认 false |
+| --list-running | bool | 全量压测时采集 `POD_INFO` 的引擎状态，分段输出爬坡和服务端平台期，默认 false |
 | --reverse_dataset | bool | 按 prefix_num 分块生成回文全量数据集，默认 false |
 | --length_mean | int|输入长度均值|
 | --length_std | int|输入长度标准差|
@@ -326,6 +326,8 @@ python3 aisbench_test.py --dataset_type prefix_cache --prefix_test --pod_affinit
 
 在性能命令中追加 `--list-running`，并将 `POD_INFO` 指向 P 侧原始引擎端点、`MODEL_NAME` 设为指标的同名标签。开关可独立于两个亲和选项使用。内部 DP 可配置单个端点，前提是其 `/metrics` 提供全部目标 DP 的 `engine` 序列。
 
-工具只在全量压测时约每秒读取一次 `/metrics`。全量完成后，读取本轮 AISBench 的请求打点并调用其稳态选窗逻辑，按该窗口裁切采样，再对 DP 合计的 running/waiting 做时间加权平均。日志同时显示参与平均的秒数和稳态窗口总秒数。请求明细、稳态窗口或有效采样不可用时，稳态平均显示 `N/A`。该统计依赖 AISBench `5ea3efc` 的请求明细格式和计算器接口，AISBench 命令、summarizer 和原有统计表格沿用原配置。
+工具只在全量压测时约每秒读取一次 `/metrics`。AISBench 请求明细提供发压边界，范围从首次发出请求到最后一次发出请求后的首个完成。平台由所有 DP 合计的 running 选出。候选窗口至少 10 秒，至少 80% 的有效样本处于其运行水平的波动带，波动带宽取运行水平的 10% 向下取整。连续三次偏离会截断候选，缺失采样会断开区间。按持续的 running 水平选最高平台，同档优先选较长的一段。waiting 只参与统计。客户端并发上限和发送速率沿用原配置，两者均不作为平台门槛。
+
+爬坡从首次观测到引擎活动到所选平台开始，输出耗时、平均 running、平均 waiting 和 waiting 峰值。平台输出时长、平均 running 和平均 waiting。平均值按时间加权。缺少请求明细、有效采样或合格平台时，相关字段显示 `N/A`。端点合计采样写到当轮请求明细旁的 `engine_load_samples.jsonl`，用于复算。原 AISBench 命令、summarizer 和统计表格沿用原配置。
 
 抢占按 `vllm:num_preemptions_total` 的全量阶段差值计算。只有确认现场存在专用的重算尝试 counter 时，才在 `config.py` 中填入其完整名称 `LIST_RUNNING_RECOMPUTE_COUNTER`。未配置或采样不完整时，重算显示 `N/A`。采样读取的是 P 节点的总负载，同一端点上的其他请求也会计入。
