@@ -36,7 +36,7 @@ python3 -u aisbench_test.py --dataset_type prefix_cache --prefix_test \
   --list-running
 ```
 
-`-u` 是可选的 Python 参数，关闭标准输出和标准错误的缓冲，便于实时看日志。`--test_type` 默认是 `stream`，需要非流式时才指定 `--test_type text`。需要按 DP 保持前缀亲和时，可以同时开启 `--affinity`。
+`-u` 是可选的 Python 参数，关闭标准输出和标准错误的缓冲，便于实时看日志。`--test_type` 默认是 `stream`，需要非流式时才指定 `--test_type text`。需要按 DP 定向预热时，可将示例中的 `--prefix_test` 换为 `--affinity_warmup`。全量请求仍走原推理入口。
 
 按当前部署核对每个 `POD_INFO` 端点的角色、模型名和 `engine` 标签，确认 running、waiting 和抢占计数覆盖全部目标 DP。若压测环境设置了代理，将这些端点加入 `NO_PROXY`。
 

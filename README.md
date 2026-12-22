@@ -53,7 +53,7 @@ OUTPUT_DIR = "./outputs/default"
 
 # 各节点信息，格式为 ["{ip}:{port}"]
 # 用于查询vllm metrics计算各个dp域的prefix cache命中率，不配置默认为HOST_IP:HOST_PORT
-# --affinity 时也用此列表选推理路由，空列表沿用默认推理入口
+# --affinity_warmup 用此列表选预热入口，空列表沿用默认推理入口
 # PD分离场景请填写各个P节点的IP和对应dp域的port
 # POD_INFO = ["141.xx.xx.11:8000","141.xx.xx.12:8000"]
 POD_INFO = []
@@ -88,7 +88,7 @@ POD_INFO = []
 | --prefix_test| bool | 是否在全量数据集测试前，先测试一遍前缀，默认值false|
 | --seed| int | 随机种子，仅适用生成带前缀数据集，不同seed生成的随机token不重复，默认值1 |
 | --dp | int | dp域数量，默认值1 ，保证模型推理时前缀会预热到每个dp域上 |
-| --affinity | bool | 根据 `POD_INFO` 自动选择单入口或逐 DP 直连，默认 false |
+| --affinity_warmup | bool | 开启按 DP 定向预热，根据 `POD_INFO` 自动选择预热入口，默认 false。全量推理沿用原配置 |
 | --list-running | bool | 全量压测时采集 `POD_INFO` 的引擎状态，分段输出爬坡和服务端平台期，默认 false |
 | --reverse_dataset | bool | 按 prefix_num 分块生成回文全量数据集，默认 false |
 | --length_mean | int|输入长度均值|
@@ -301,11 +301,11 @@ curl -s http://{ip_address}:{port}/metrics | grep prefix
 ```
 正常情况返回vllm:prefix_cache_queries和vllm:prefix_cache_hits信息
 
-## 按 rank 预热与请求
+## 按 DP 定向预热
 
-使用 `--affinity` 和工具生成的 `--dataset_type prefix_cache` 数据集。开关默认关闭，常规流程沿用原有行为。开启后复用已有的 `--dp` 指定实际 DP 数，根据 `POD_INFO` 自动选择单入口或逐 DP 直连。
+使用 `--affinity_warmup` 和工具生成的 `--dataset_type prefix_cache` 数据集。开关默认关闭，开启后自动执行预热，复用已有的 `--dp` 指定实际 DP 数，并根据 `POD_INFO` 自动选择单入口或逐 DP 直连。下表只用于预热路由。
 
-| `POD_INFO` 配置 | 推理路由 |
+| `POD_INFO` 配置 | 预热路由 |
 | --- | --- |
 | 空列表 | 用 `URL` 或 `HOST_IP:HOST_PORT` 指定的默认推理入口 |
 | 一个地址 | 直接请求该地址的 `/v1/chat/completions` |
@@ -313,23 +313,23 @@ curl -s http://{ip_address}:{port}/metrics | grep prefix
 
 空列表或单地址时，如果 `--dp > 1`，请求带 `X-data-parallel-rank`，服务入口必须支持该 header。单 DP 和逐 DP 地址直连无需该 header。填写地址时使用 `host:port` 或 `[IPv6]:port`。Motor 的 PD 分离部署应填写提供 chat API 和 `/metrics` 的 P 侧 DP 端点。多地址且某些地址内部还有多个 DP 的混合布局超出当前自动路由支持范围。
 
-开启亲和后，每个前缀只生成一条预热数据，发送给 rank `i % dp`。`--prefix_num` 必须是实际 DP 数的正整数倍，`--repeat_rate` 必须大于 0。开启 `--prefix_test` 后，预热并发上限为 DP 数，每个 DP 预热 `prefix_num / dp` 个前缀。全量数据按前缀顺序循环，AISBench 沿用生成的样本顺序，发请求时按相同的 rank 或端点规则落到预热过的 DP。预热阶段结束并验证请求结果后才开始全量测试。
+每个前缀只生成一条预热数据，发送给 rank `i % dp`。`--prefix_num` 必须是实际 DP 数的正整数倍，`--repeat_rate` 必须大于 0。预热并发上限为 DP 数，每个 DP 预热 `prefix_num / dp` 个前缀。预热验证通过后，全量阶段沿用原数据集、请求顺序、推理入口和 AISBench 命令，由服务端负责调度。
 
-例如，DP=8、16 个前缀、16 并发，每个 rank 预热 2 条前缀，处理 8 条全量请求：
+例如，DP=8、16 个前缀、16 并发，每个 rank 预热 2 个前缀，全量阶段一共发送 64 条请求。
 
 ```bash
-python3 aisbench_test.py --dataset_type prefix_cache --prefix_test --affinity \
+python3 aisbench_test.py --dataset_type prefix_cache --affinity_warmup \
   --dp 8 --prefix_num 16 --concurrency 16 --data_num 64 \
   --input_len 4096 --output_len 128 --repeat_rate 1.0
 ```
 
-只跑亲和请求时可省略 `--prefix_test`。已有脚本可继续使用 `--rank_affinity` 强制默认入口加 header，或 `--pod_affinity` 强制逐 DP 直连。迁移时，如果原先只用 `POD_INFO` 采 metrics、推理仍走另一入口，继续使用原参数可以保留该路由。亲和模式不支持外部 `--dataset`、`--reverse_dataset` 或 `--test_accuracy`。它依赖 AISBench 保留输入行索引并写出性能请求明细，接口基线为 AISBench `5ea3efc` 和 mmengine 0.10.7。
+定向预热依赖工具生成的前缀数据集，适用于性能测试。全量阶段仍可使用原有的 `--reverse_dataset`。历史脚本的 `--rank_affinity` 和 `--pod_affinity` 保留原行为，包括显式指定全量路由。改用 `--affinity_warmup` 时，全量请求由默认推理入口调度。
 
-亲和模式的各阶段日志和 AISBench 产物分别写到 `OUTPUT_DIR/rank-warmup-*` 与 `OUTPUT_DIR/rank-full-*`。阶段退出失败、缺少性能汇总或请求明细缺失、重复或失败时，工具以非零状态退出。
+定向预热日志和 AISBench 产物写到 `OUTPUT_DIR/rank-warmup-*`。预热退出失败、缺少性能汇总或请求明细缺失、重复或失败时，工具停止本轮。全量结果沿用原输出位置。预热依赖 AISBench 提供样本索引和性能请求明细，接口基线为 AISBench `5ea3efc` 和 mmengine 0.10.7。
 
 ## 查看 P 侧或混部的 running 和 waiting
 
-在性能命令中追加 `--list-running`。PD 分离时 `POD_INFO` 只填写 P 端点，混部时填写混部引擎端点。`MODEL_NAME` 应与指标的同名标签一致。输出合计对应所配置引擎的范围，PD 分离下的 D 节点并发需单独观测。开关可独立于 `--affinity` 使用。内部 DP 可配置单个端点，前提是其 `/metrics` 提供全部目标 DP 的 `engine` 序列。
+在性能命令中追加 `--list-running`。PD 分离时 `POD_INFO` 只填写 P 端点，混部时填写混部引擎端点。`MODEL_NAME` 应与指标的同名标签一致。输出合计对应所配置引擎的范围，PD 分离下的 D 节点并发需单独观测。开关可独立于 `--affinity_warmup` 使用。内部 DP 可配置单个端点，前提是其 `/metrics` 提供全部目标 DP 的 `engine` 序列。
 
 工具只在全量压测时约每秒读取一次 `/metrics`。AISBench 请求明细提供发压边界，范围从首次发出请求到最后一次发出请求后的首个完成。平台由所有 DP 合计的 running 选出。候选窗口至少 10 秒，至少 80% 的有效样本处于其运行水平的波动带，波动带宽取运行水平的 10% 向下取整。连续三次偏离会截断候选，缺失采样会断开区间。按持续的 running 水平选最高平台，同档优先选较长的一段。waiting 只参与统计。客户端并发上限和发送速率沿用原配置，两者均不作为平台门槛。
 

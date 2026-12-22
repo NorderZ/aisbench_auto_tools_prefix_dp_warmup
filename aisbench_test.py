@@ -34,8 +34,8 @@ def parse_arguments():
     parser.add_argument("--seed", type=int, default=1, help="dataset random seed")
     parser.add_argument("--dp", type=int, default=1, help="dp size")
     affinity = parser.add_mutually_exclusive_group()
-    affinity.add_argument("--affinity", action="store_true",
-                          help="keep each prefix on its rank using the inference endpoint or POD_INFO")
+    affinity.add_argument("--affinity_warmup", action="store_true",
+                          help="warm up each prefix on its assigned DP rank and use standard routing for the full run")
     affinity.add_argument("--rank_affinity", action="store_true", help=argparse.SUPPRESS)
     affinity.add_argument("--pod_affinity", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--list-running", action="store_true",
@@ -65,7 +65,8 @@ def symlink_force(target, link_name):
             raise e
 
 def create_gsm8k_dataset(dataset_type, input_len, data_num, model_path, dataset_path, prefix_num, repeat_rate, seed,
-                         length_mean=None, length_std=None, length_min=None, length_max=None, *, affinity=None):
+                         length_mean=None, length_std=None, length_min=None, length_max=None, *,
+                         affinity=None, single_copy_warmup=False):
     if not os.path.exists(dataset_path):
         logging.warning(f"dataset work path {dataset_path} not exist. creating it automatically.")
         os.makedirs(dataset_path, exist_ok=True)
@@ -75,9 +76,11 @@ def create_gsm8k_dataset(dataset_type, input_len, data_num, model_path, dataset_
     if dataset_type == "prefix_cache":
         prefix_copies = 1 if affinity else dp
         prefix_jsonl_path, dataset_jsonl_path = create_multi_prefix_dataset(model_path,input_len,data_num,dataset_path,1,prefix_copies,repeat_rate,seed,prefix_num,
-                                                                             length_mean, length_std, length_min, length_max)
+                                                                             length_mean, length_std, length_min, length_max,
+                                                                             single_copy_warmup=single_copy_warmup)
         logging.info("[完成] 数据集已生成：")
-        logging.info(f"  - 公共前缀：{prefix_jsonl_path}  (行数={prefix_copies*prefix_num})")
+        warmup_copies = 1 if single_copy_warmup else prefix_copies
+        logging.info(f"  - 公共前缀：{prefix_jsonl_path}  (行数={warmup_copies*prefix_num})")
         logging.info(f"  - 数据集：  {dataset_jsonl_path} (行数={data_num})")
         logging.info("[信息] 配置：")
         logging.info(f"  tokens(单条长度)={input_len}, prefix_ratio(前缀重复率)={repeat_rate}")
@@ -375,11 +378,12 @@ if __name__ == '__main__':
     npu_num = args.npu_num
     prefix_num = args.prefix_num
     repeat_rate = parse_prefix_ratio(args.repeat_rate)
-    prefix_test = args.prefix_test
+    prefix_test = args.prefix_test or args.affinity_warmup
     dataset_type = args.dataset_type
     seed = args.seed
     dp = args.dp
     affinity = RankAffinity.from_args(args, POD_INFO, repeat_rate)
+    full_affinity = None if args.affinity_warmup else affinity
     running_metrics = None
     if args.list_running:
         from running_metrics import RunningMetrics
@@ -449,7 +453,8 @@ if __name__ == '__main__':
     logging.info(f"seed: {seed}")
     logging.info(f"dp size: {dp}")
     if affinity:
-        logging.info("亲和路由 rank header=%s，推理端点=%s",
+        logging.info("%s rank header=%s，推理端点=%s",
+                     "亲和预热" if args.affinity_warmup else "亲和路由",
                      affinity.rank_header, affinity.pods or "config.py 默认推理入口")
     logging.info(f"length_mean: {length_mean}")
     logging.info(f"length_std: {length_std}")
@@ -469,7 +474,8 @@ if __name__ == '__main__':
 
     if dataset_path_input == "none":
         src_file_prefix,src_file_data = create_gsm8k_dataset(dataset_type, input_len, data_num, MODEL_PATH, DATASET_PATH, prefix_num, repeat_rate, seed,
-                                                              length_mean, length_std, length_min, length_max, affinity=affinity)
+                                                              length_mean, length_std, length_min, length_max,
+                                                              affinity=full_affinity, single_copy_warmup=args.affinity_warmup)
     else:
         # 指定数据集路径逻辑
         if not os.path.exists(dataset_path_input):
@@ -496,7 +502,7 @@ if __name__ == '__main__':
     # 生成 aisbench 命令
     ais_bench_cmd = generate_aisbench_command(DEFAULT_PERFORMANCE_TEST)
     stage_log = "aisbench.log"
-    if not affinity:
+    if not full_affinity:
         logging.info(f"test start, use command: {ais_bench_cmd}")
     
     # 执行命令    
@@ -533,12 +539,12 @@ if __name__ == '__main__':
             # 命中率计算
             query_tokens, query_tokens_external, hit_tokens, hit_tokens_external = get_pod_metrics_info(pod_info, affinity=bool(affinity))
             
-            modify_aisbench_api(concurrency,str(output_len), affinity=affinity)
+            modify_aisbench_api(concurrency,str(output_len), affinity=full_affinity)
             dst_file = generate_test_dataset(src_file_data, dst_dir,
                                              reverse_dataset=reverse_dataset,
                                              block_size=reverse_block)
             # 执行测试命令
-            stage_log = run_full_stage(ais_bench_cmd, affinity, data_num, running_metrics)
+            stage_log = run_full_stage(ais_bench_cmd, full_affinity, data_num, running_metrics)
             logging.info(f"[完成] 全量数据集测试完成，结果保存在aisbench_result.csv")
             
             query_tokens_new, query_tokens_external_new, hit_tokens_new, hit_tokens_external_new = get_pod_metrics_info(pod_info, affinity=bool(affinity))
@@ -547,11 +553,11 @@ if __name__ == '__main__':
             
         else:
             logging.info(f"[开始] 全量数据集测试")
-            modify_aisbench_api(concurrency,str(output_len), affinity=affinity)
+            modify_aisbench_api(concurrency,str(output_len), affinity=full_affinity)
             dst_file = generate_test_dataset(src_file_data, dst_dir,
                                              reverse_dataset=reverse_dataset,
                                              block_size=reverse_block)
-            stage_log = run_full_stage(ais_bench_cmd, affinity, data_num, running_metrics)
+            stage_log = run_full_stage(ais_bench_cmd, full_affinity, data_num, running_metrics)
             logging.info(f"[完成] 全量数据集测试完成，结果保存在aisbench_result.csv")
 
     else:

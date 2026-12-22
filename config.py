@@ -28,7 +28,7 @@ OUTPUT_DIR = "./outputs/default"
 
 # 各节点信息，格式为 ["{ip}:{port}"]
 # 用于查询vllm metrics计算各个dp域的prefix cache命中率，不配置默认为HOST_IP:HOST_PORT
-# --affinity 同时用此列表选路由：空列表用默认推理入口，单地址用该入口，多地址须与 DP rank 一一对应。
+# --affinity_warmup 用此列表选预热入口：空列表用默认推理入口，单地址用该入口，多地址须与 DP rank 一一对应。
 # PD分离场景请填写各个P节点的IP和对应dp域的port
 # POD_INFO = ["141.xx.xx.11:8000","141.xx.xx.12:8000"]
 POD_INFO = []

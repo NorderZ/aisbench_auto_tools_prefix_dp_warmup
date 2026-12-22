@@ -218,7 +218,8 @@ def _truncate_or_pad_text(tokenizer, text, target_len):
 
 
 def create_multi_prefix_dataset(tokenizer_path: str, input_len: int, number: int, save_path, prefix_flag, dp, repeat_rate, seed, prefix_num,
-                                length_mean=None, length_std=None, length_min=None, length_max=None):
+                                length_mean=None, length_std=None, length_min=None, length_max=None, *,
+                                single_copy_warmup=False):
     base_name = os.path.basename(os.path.normpath(tokenizer_path))
     use_variable_length = (
         (length_mean is not None and length_std is not None)
@@ -260,7 +261,7 @@ def create_multi_prefix_dataset(tokenizer_path: str, input_len: int, number: int
     # ========== 前缀数据集 ==========
     if use_variable_length:
         return _create_prefix_dataset_variable(tokenizer_path, input_len, number, save_path, base_name, dp, repeat_rate, seed, prefix_num,
-                                               length_mean, length_std, length_min, length_max)
+                                               length_mean, length_std, length_min, length_max, single_copy_warmup)
 
     # -------- 定长前缀数据集（原有逻辑）--------
     prefix_len = int(input_len * repeat_rate)
@@ -274,8 +275,9 @@ def create_multi_prefix_dataset(tokenizer_path: str, input_len: int, number: int
         for j in range(dp):
             prefix_dataset.append(prefix_data[i])
 
-    prefix_path = os.path.join(save_path, f'prefix-GSM8K-in{prefix_len}-num{dp*prefix_num}-{base_name}.jsonl')
-    write_data(prefix_path, prefix_dataset, dp*prefix_num)
+    warmup_rows = prefix_data if single_copy_warmup else prefix_dataset
+    prefix_path = os.path.join(save_path, f'prefix-GSM8K-in{prefix_len}-num{len(warmup_rows)}-{base_name}.jsonl')
+    write_data(prefix_path, warmup_rows, len(warmup_rows))
     if repeat_rate >= 1:
         dataset_path = os.path.join(save_path, f'GSM8K-in{prefix_len}-num{number}-{base_name}-repeatRate{repeat_rate}.jsonl')
         write_data(dataset_path, prefix_dataset, number)
@@ -309,7 +311,7 @@ def create_multi_prefix_dataset(tokenizer_path: str, input_len: int, number: int
 
 
 def _create_prefix_dataset_variable(tokenizer_path, input_len, number, save_path, base_name, dp, repeat_rate, seed, prefix_num,
-                                    length_mean, length_std, length_min, length_max):
+                                    length_mean, length_std, length_min, length_max, single_copy_warmup=False):
     """变长前缀数据集生成：预采样长度 → 前缀池 → 逐条截断前缀/后缀并拼接"""
     rng = random.Random(seed)
 
@@ -332,8 +334,9 @@ def _create_prefix_dataset_variable(tokenizer_path, input_len, number, save_path
     for i in range(prefix_num):
         for j in range(dp):
             prefix_dataset.append(prefix_data[i])
-    prefix_path = os.path.join(save_path, f'prefix-GSM8K-in{max_common_len}-num{dp*prefix_num}-{base_name}.jsonl')
-    write_data(prefix_path, prefix_dataset, dp*prefix_num)
+    warmup_rows = prefix_data if single_copy_warmup else prefix_dataset
+    prefix_path = os.path.join(save_path, f'prefix-GSM8K-in{max_common_len}-num{len(warmup_rows)}-{base_name}.jsonl')
+    write_data(prefix_path, warmup_rows, len(warmup_rows))
     if repeat_rate >= 1:
         dataset_path = os.path.join(save_path, f'GSM8K-in{max_common_len}-num{number}-{base_name}-repeatRate{repeat_rate}.jsonl')
         write_data(dataset_path, prefix_dataset, number)

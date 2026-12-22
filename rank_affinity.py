@@ -17,12 +17,14 @@ class RankAffinity:
 
     @classmethod
     def from_args(cls, args, pod_info, repeat_rate):
-        if not (args.affinity or args.rank_affinity or args.pod_affinity):
+        if not (args.affinity_warmup or args.rank_affinity or args.pod_affinity):
             return None
         if args.dataset_type != "prefix_cache" or args.dataset != "none":
             raise ValueError("亲和模式需要 --dataset_type prefix_cache，并使用工具生成的数据集")
-        if args.reverse_dataset or args.test_accuracy:
-            raise ValueError("亲和模式不支持 --reverse_dataset 或 --test_accuracy")
+        if args.test_accuracy:
+            raise ValueError("亲和模式不支持 --test_accuracy")
+        if args.reverse_dataset and not args.affinity_warmup:
+            raise ValueError("全量亲和路由不支持 --reverse_dataset")
         if args.dp < 1 or args.prefix_num < 1 or args.prefix_num % args.dp:
             raise ValueError("--prefix_num 必须是 --dp 的正整数倍")
         if args.data_num < 1 or repeat_rate <= 0:
