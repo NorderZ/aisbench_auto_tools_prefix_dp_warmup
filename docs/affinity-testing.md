@@ -4,7 +4,7 @@
 
 ## 拓扑与配置
 
-`--dp` 填实际 DP 数。`POD_INFO` 填 `host:port` 或 `[IPv6]:port`，按下表选择。
+常规测试沿用原有参数和预热行为。`--affinity` 默认关闭。开启后复用已有的 `--dp` 作为实际 DP 数，并根据 `POD_INFO` 自动选择单入口或逐 DP 直连。`POD_INFO` 填 `host:port` 或 `[IPv6]:port`。
 
 | `POD_INFO` | 推理入口 | 选择 rank |
 | --- | --- | --- |
@@ -17,8 +17,8 @@
 ## 数据、预热与请求
 
 1. 使用工具生成的 `--dataset_type prefix_cache` 数据。亲和模式下每个前缀只生成一条预热样本，`--prefix_num` 须为 DP 数的正整数倍，`--repeat_rate` 须大于 0。
-2. 加 `--prefix_test` 时，先跑一轮前缀数据，预热并发上限是 DP 数，输出长度为 1。每条请求用 `data_id % dp` 决定 rank。预热失败时停止本轮。
-3. 全量数据按原顺序循环同一批前缀。前缀编号为 `i` 的样本出现在位置 `i + k × prefix_num`，因 `prefix_num` 是 DP 的倍数，其 rank 始终是 `i % dp`。同一映射适用于流式和非流式请求。
+2. 加 `--prefix_test` 时，先跑一轮前缀数据，预热并发上限是 DP 数，输出长度为 1。每个 DP 只预热分到它的 `prefix_num / dp` 个前缀。前缀数等于 DP 数时，每个 DP 预热一个。预热失败时停止本轮。
+3. 全量数据按前缀顺序循环，执行时沿用生成的数据集顺序。前缀编号为 `i` 的样本出现在位置 `i + k × prefix_num`，因 `prefix_num` 是 DP 的倍数，`data_id % dp` 始终得到相同 rank。和预热一样，单入口用 header 指定 rank，逐 DP 直连用这个 rank 选择 `POD_INFO` 中的地址。同一映射适用于流式和非流式请求。
 4. 自定义外部数据集、`--reverse_dataset` 和精度测试不属于当前亲和模式。若不做预热，可省略 `--prefix_test`。
 
 ```bash
