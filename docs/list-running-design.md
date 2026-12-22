@@ -1,6 +1,6 @@
 # `--list-running` 引擎爬坡与平台统计
 
-本文对应 `dev/list-running-stable-window` 的平台期实现。运行时可单独启用 `--list-running`，也可与 [前缀亲和测试](affinity-testing.md) 一起使用。工具继续执行原 AISBench 命令，沿用原 summarizer 和性能表格。
+本文对应 `dev/list-running-stable-window` 的平台期实现。运行时可单独启用 `--list-running`，也可与 [前缀亲和预热](affinity-testing.md) 一起使用。监控在全量阶段运行，AISBench 命令、summarizer 和性能表格沿用原配置。
 
 ## 采样口径
 
