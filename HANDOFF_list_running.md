@@ -6,13 +6,11 @@
 | --- | --- |
 | 仓库 | [NorderZ/aisbench_auto_tools_prefix_dp_warmup](https://github.com/NorderZ/aisbench_auto_tools_prefix_dp_warmup) |
 | 接力分支 | `dev/list-running-stable-window` |
-| 本地工作目录 | `/Users/norman/Documents/agent_file/codex_space/hanbao_1/rank_affinity_review_20261218/implementation` |
 | 开发基线 | `dev/rank-affinity-minimal-20261218 @ de0f78b` |
 
-同机接力可直接进入工作目录，先确认当前分支和提交，再配置 `POD_INFO` 运行压测。
+进入接力分支对应的 checkout，确认当前分支和提交，再配置 `POD_INFO` 运行压测。
 
 ```bash
-cd /Users/norman/Documents/agent_file/codex_space/hanbao_1/rank_affinity_review_20261218/implementation
 git branch --show-current
 git log -4 --oneline
 ```
@@ -29,7 +27,7 @@ git clone --branch dev/list-running-stable-window /path/to/aisbench-list-running
 
 ## 先跑一档
 
-沿用现有 86 或 87 的 `config.py` 和实验参数，追加 `--list-running`。下面用协调器入口演示单独开启观测。
+沿用现有 `config.py` 和实验参数，追加 `--list-running`。下面用协调器入口演示单独开启观测。
 
 ```bash
 python3 -u aisbench_test.py --dataset_type prefix_cache --prefix_test \
@@ -38,9 +36,9 @@ python3 -u aisbench_test.py --dataset_type prefix_cache --prefix_test \
   --list-running
 ```
 
-`-u` 是可选的 Python 参数，关闭标准输出和标准错误的缓冲，便于实时看日志。`--test_type` 默认是 `stream`，需要非流式时才指定 `--test_type text`。如果原命令使用亲和路由，也可以直接追加 `--list-running`。
+`-u` 是可选的 Python 参数，关闭标准输出和标准错误的缓冲，便于实时看日志。`--test_type` 默认是 `stream`，需要非流式时才指定 `--test_type text`。需要按 DP 保持前缀亲和时，可以同时开启 `--affinity`。
 
-86/87 的 `:11000/metrics` 已读到 `model_name="glm"`、`engine="0"` 的 `vllm:num_requests_running`、`vllm:num_requests_waiting`、`vllm:num_preemptions_total`。已查样本没有重算尝试计数。后续按当前部署核对每个 `POD_INFO` 端点的角色、模型名和指标，确认全组覆盖。若压测环境设置了代理，将这些端点加入 `NO_PROXY`。
+按当前部署核对每个 `POD_INFO` 端点的角色、模型名和 `engine` 标签，确认 running、waiting 和抢占计数覆盖全部目标 DP。若压测环境设置了代理，将这些端点加入 `NO_PROXY`。
 
 ## 预期日志与验证
 
@@ -56,4 +54,4 @@ python3 -u aisbench_test.py --dataset_type prefix_cache --prefix_test \
 
 ## 验证边界
 
-86 号机旧 C8 日志验证的是原活跃期统计。平台期版本需用真机的 full 请求明细和新采样文件核对分段。建议并排观察低负载、P 排队、D 限速三种情况，分开解读客户端并发和引擎负载。
+早期 C8 真机日志验证的是原活跃期统计。平台期版本需用真机的 full 请求明细和新采样文件核对分段。建议并排观察低负载、P 排队、D 限速三种情况，分开解读客户端并发和引擎负载。
