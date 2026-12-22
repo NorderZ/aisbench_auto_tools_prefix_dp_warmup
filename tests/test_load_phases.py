@@ -36,6 +36,8 @@ class LoadPhasesTest(unittest.TestCase):
 
     def test_history_without_samples_can_only_report_full_counters(self):
         ramp, platform = format_load_summary(None, None, 0, None, reason="缺少逐秒样本")
+        self.assertTrue(ramp.startswith("[P侧或混部·爬坡]"))
+        self.assertTrue(platform.startswith("[P侧或混部·平台]"))
         self.assertIn("耗时=N/A", ramp)
         self.assertIn("时长=N/A", platform)
         self.assertIn("全量抢占=0 全量重算=N/A", platform)

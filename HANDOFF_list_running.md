@@ -23,7 +23,7 @@ git bundle create /tmp/aisbench-list-running-stable.bundle dev/list-running-stab
 git clone --branch dev/list-running-stable-window /path/to/aisbench-list-running-stable.bundle aisbench-review
 ```
 
-运行时可单独开启 `--list-running`。打开开关后，`POD_INFO` 只填要观测的实际 P 侧 vLLM 端点，`MODEL_NAME` 要与端点指标标签一致。混部引擎的结果代表该引擎的总负载。
+运行时可单独开启 `--list-running`。PD 分离时在 `POD_INFO` 中只填 P 端点，混部时填写混部引擎端点。`MODEL_NAME` 要与端点指标标签一致。打印值合计的是配置范围内的引擎负载，D 节点并发需单独观测。
 
 ## 先跑一档
 
@@ -43,8 +43,8 @@ python3 -u aisbench_test.py --dataset_type prefix_cache --prefix_test \
 ## 预期日志与验证
 
 ```text
-[引擎爬坡] 耗时=3.0s running均值=2.00 waiting均值=2.33 waiting峰值=5
-[引擎平台] 时长=20.0s running均值=4.00 waiting均值=4.00 全量抢占=0 全量重算=N/A
+[P侧或混部·爬坡] 耗时=3.0s running均值=2.00 waiting均值=2.33 waiting峰值=5
+[P侧或混部·平台] 时长=20.0s running均值=4.00 waiting均值=4.00 全量抢占=0 全量重算=N/A
 ```
 
 1. 保留 `--prefix_test` 跑一轮。监控在 full 子进程边界内启动，full 返回后输出爬坡与平台两行。原有 HBM 命中率采集照常执行。
