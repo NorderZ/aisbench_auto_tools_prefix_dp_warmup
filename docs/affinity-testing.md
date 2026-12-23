@@ -16,8 +16,8 @@
 
 ## 数据、预热与请求
 
-1. 使用工具生成的 `--dataset_type prefix_cache` 数据。亲和模式下每个前缀只生成一条预热样本，`--prefix_num` 须为 DP 数的正整数倍，`--repeat_rate` 须大于 0。
-2. 预热按 `data_id % dp` 分配，并发上限是 DP 数，输出长度为 1。每个 DP 只预热分到它的 `prefix_num / dp` 个前缀。前缀数等于 DP 数时，每个 DP 预热一个。预热失败时停止本轮。
+1. 使用工具生成的 `--dataset_type prefix_cache` 数据。每个前缀只生成一条预热样本。`--dp`、`--prefix_num` 和 `--data_num` 为正整数。`--repeat_rate` 沿用 `[0,1]` 范围，设为 0 时没有数据集公共前缀。
+2. 预热按 `data_id % dp` 分配，并发上限是 DP 数，输出长度为 1。前缀数除以 DP 数有余数时，从 rank 0 开始分配剩余前缀。10 个前缀、8 个 DP 时，rank 0 和 1 各预热 2 个，其他 rank 各预热 1 个。若前缀数小于 DP 数，只预热前 `prefix_num` 个 rank。预热失败时停止本轮。
 3. 全量阶段恢复默认 API 配置，使用原请求数据和顺序。`--reverse_dataset` 在全量阶段仍可用。温热缓存的实际命中取决于服务端如何调度全量请求。
 4. 定向预热使用工具生成的前缀数据集，适用于性能测试。
 
@@ -28,6 +28,8 @@ python3 aisbench_test.py --dataset_type prefix_cache --affinity_warmup \
 ```
 
 使用上面的例子时，每个 rank 预热 2 个前缀，全量阶段总计发出 64 条请求。内部 DP 和逐 DP 直连共用同一命令，具体预热入口由 `POD_INFO` 决定。
+
+全量并发 `--concurrency` 可以取任意受原 AISBench 配置支持的值。它与预热的 rank 分配独立。历史全量亲和模式仍要求前缀数是 DP 的整数倍。若去掉历史模式的这项校验，同一前缀在第二轮循环首次出现时就会换 rank。例如 10 个前缀、8 个 DP 时，第 11 条请求的前缀 0 会从首轮的 rank 0 变为 rank 2。
 
 ## 结果和实现位置
 
