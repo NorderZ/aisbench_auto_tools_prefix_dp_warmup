@@ -23,12 +23,15 @@ class RankAffinity:
             raise ValueError("亲和模式需要 --dataset_type prefix_cache，并使用工具生成的数据集")
         if args.test_accuracy:
             raise ValueError("亲和模式不支持 --test_accuracy")
-        if args.reverse_dataset and not args.affinity_warmup:
-            raise ValueError("全量亲和路由不支持 --reverse_dataset")
-        if args.dp < 1 or args.prefix_num < 1 or args.prefix_num % args.dp:
-            raise ValueError("--prefix_num 必须是 --dp 的正整数倍")
-        if args.data_num < 1 or repeat_rate <= 0:
-            raise ValueError("亲和模式需要正数 --data_num 和 --repeat_rate")
+        if args.dp < 1 or args.prefix_num < 1 or args.data_num < 1:
+            raise ValueError("亲和模式需要正整数 --dp、--prefix_num 和 --data_num")
+        if not args.affinity_warmup:
+            if args.reverse_dataset:
+                raise ValueError("全量亲和路由不支持 --reverse_dataset")
+            if args.prefix_num % args.dp:
+                raise ValueError("全量亲和路由要求 --prefix_num 是 --dp 的整数倍")
+            if repeat_rate <= 0:
+                raise ValueError("全量亲和路由要求 --repeat_rate 大于 0")
 
         if args.rank_affinity:
             return cls(args.dp, (), rank_header=True)

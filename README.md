@@ -84,7 +84,7 @@ POD_INFO = []
 | --npu_num | int | npu卡数，用于计算单卡吞吐，默认值1 |
 | --dataset_type| str | normal or prefix_cache，一般数据集or带前缀数据集，默认值normal|
 | --prefix_num | int | 前缀个数，默认值1 |
-| --repeat_rate| str | 数据集前缀重复率，默认值0.5，支持格式：百分比如 "50%" 或小数如 "0.5" |
+| --repeat_rate| str | 数据集前缀重复率，默认值 0，支持百分比（如 "50%"）或小数（如 "0.5"） |
 | --prefix_test| bool | 是否在全量数据集测试前，先测试一遍前缀，默认值false|
 | --seed| int | 随机种子，仅适用生成带前缀数据集，不同seed生成的随机token不重复，默认值1 |
 | --dp | int | dp域数量，默认值1 ，保证模型推理时前缀会预热到每个dp域上 |
@@ -313,7 +313,7 @@ curl -s http://{ip_address}:{port}/metrics | grep prefix
 
 空列表或单地址时，如果 `--dp > 1`，请求带 `X-data-parallel-rank`，服务入口必须支持该 header。单 DP 和逐 DP 地址直连无需该 header。填写地址时使用 `host:port` 或 `[IPv6]:port`。Motor 的 PD 分离部署应填写提供 chat API 和 `/metrics` 的 P 侧 DP 端点。多地址且某些地址内部还有多个 DP 的混合布局超出当前自动路由支持范围。
 
-每个前缀只生成一条预热数据，发送给 rank `i % dp`。`--prefix_num` 必须是实际 DP 数的正整数倍，`--repeat_rate` 必须大于 0。预热并发上限为 DP 数，每个 DP 预热 `prefix_num / dp` 个前缀。预热验证通过后，全量阶段沿用原数据集、请求顺序、推理入口和 AISBench 命令，由服务端负责调度。
+每个前缀只生成一条预热数据，发送给 rank `i % dp`。预热并发上限为 DP 数。前缀数除以 DP 数有余数时，从 rank 0 开始分配剩余前缀。例如 10 个前缀、8 个 DP 时，rank 0 和 1 各预热 2 个，其余各预热 1 个。前缀少于 DP 数时，只预热前 `prefix_num` 个 rank。预热验证通过后，全量阶段沿用原数据集、请求顺序、推理入口和 AISBench 命令，由服务端负责调度。
 
 例如，DP=8、16 个前缀、16 并发，每个 rank 预热 2 个前缀，全量阶段一共发送 64 条请求。
 
@@ -323,7 +323,15 @@ python3 aisbench_test.py --dataset_type prefix_cache --affinity_warmup \
   --input_len 4096 --output_len 128 --repeat_rate 1.0
 ```
 
-定向预热依赖工具生成的前缀数据集，适用于性能测试。全量阶段仍可使用原有的 `--reverse_dataset`。历史脚本的 `--rank_affinity` 和 `--pod_affinity` 保留原行为，包括显式指定全量路由。改用 `--affinity_warmup` 时，全量请求由默认推理入口调度。
+| 参数 | 定向预热条件 |
+| --- | --- |
+| 数据集 | 使用 `--dataset_type prefix_cache` 及工具生成的数据集。外部 `--dataset` 和 `--test_accuracy` 不适用。 |
+| `--dp`、`--prefix_num`、`--data_num` | 正整数。`--prefix_num` 可小于 DP 数或无法整除 DP 数。 |
+| `--repeat_rate` | 沿用 `[0,1]` 或 `0%–100%`。设为 0 时没有数据集公共前缀，后端按当前服务配置处理生成的请求。 |
+| `--concurrency`、`--request_rate`、`--output_len` | 用于全量阶段。预热使用 DP 并发上限、请求速率 0 和输出长度 1。 |
+| `POD_INFO` | 遵循上表的地址格式和数量约定。 |
+
+全量阶段仍可使用原有的 `--reverse_dataset`。历史脚本的 `--rank_affinity` 和 `--pod_affinity` 保留原行为，包括显式指定全量路由及其前缀数整除要求。
 
 定向预热日志和 AISBench 产物写到 `OUTPUT_DIR/rank-warmup-*`。预热退出失败、缺少性能汇总或请求明细缺失、重复或失败时，工具停止本轮。全量结果沿用原输出位置。预热依赖 AISBench 提供样本索引和性能请求明细，接口基线为 AISBench `5ea3efc` 和 mmengine 0.10.7。
 

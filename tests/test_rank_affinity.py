@@ -99,7 +99,10 @@ def fake_tool():
     import generate_dataset
 
     generate_dataset.create_dataset = lambda path, length, count, flag: [
-        f"{'prefix' if flag else 'suffix'}-{index}" for index in range(count)
+        "" if length == 0 else f"{'prefix' if flag else 'suffix'}-{index}" for index in range(count)
+    ]
+    generate_dataset.generate_unique_tokens = lambda path, seed, length, count: [
+        f"unique-{index}" for index in range(count)
     ]
     config = types.ModuleType("config")
     config.__dict__.update(
@@ -172,6 +175,20 @@ class RankAffinityTest(unittest.TestCase):
             self.assertEqual(row, [f"prefix-{index % 4}", "http://127.0.0.1:8000/v1/chat/completions",
                                    str(index % 2), "text"])
             self.assertEqual(row, warmup["routes"][index % 4])
+
+    def test_affinity_warmup_accepts_partial_rank_round_and_zero_repeat_rate(self):
+        flags = ("--prefix_num", "3", "--concurrency", "3", "--repeat_rate", "0")
+        baseline, baseline_calls = self.run_cli(*flags, warmup=False)
+        self.assertEqual(baseline.returncode, 0, baseline.stdout + baseline.stderr)
+        result, (warmup, full) = self.run_cli("--affinity_warmup", *flags)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(full, baseline_calls[0])
+        self.assertEqual(warmup["batch_size"], 2)
+        self.assertEqual(warmup["routes"], [
+            ["", "http://127.0.0.1:8100/v1/chat/completions", None, "stream"],
+            ["", "http://[::1]:8101/v1/chat/completions", None, "stream"],
+            ["", "http://127.0.0.1:8100/v1/chat/completions", None, "stream"],
+        ])
 
     def test_affinity_auto_routes_zero_or_one_pod_through_one_endpoint(self):
         for pods, address in (([], "127.0.0.1:8000"), (["[::1]:8101"], "[::1]:8101")):
