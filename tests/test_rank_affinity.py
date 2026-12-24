@@ -112,6 +112,8 @@ def fake_tool():
         DEFAULT_PERFORMANCE_TEST="default_perf",
         POD_INFO=json.loads(os.environ.get("TEST_POD_INFO", '["127.0.0.1:8100", "[::1]:8101"]')),
     )
+    if os.environ.get("TEST_OMIT_POD_INFO") == "1":
+        del config.POD_INFO
     metrics = types.ModuleType("cal_prefix_hit_rate")
     metrics.get_prefix_cache_snapshot = lambda *args: ({}, {}, {}, {})
     results = types.ModuleType("save_file")
@@ -123,7 +125,7 @@ def fake_tool():
 
 
 class RankAffinityTest(unittest.TestCase):
-    def run_cli(self, *flags, failure="", warmup=True, pods=None):
+    def run_cli(self, *flags, failure="", warmup=True, pods=None, omit_pods=False):
         with tempfile.TemporaryDirectory() as directory:
             cwd = Path(directory)
             shutil.copy2(ROOT / "default_api.py", cwd)
@@ -135,7 +137,7 @@ class RankAffinityTest(unittest.TestCase):
             )
             bench.chmod(0o755)
             env = dict(os.environ, PATH=f"{cwd}{os.pathsep}{os.environ['PATH']}",
-                       TEST_WARMUP_FAILURE=failure)
+                       TEST_WARMUP_FAILURE=failure, TEST_OMIT_POD_INFO="1" if omit_pods else "0")
             if pods is not None:
                 env["TEST_POD_INFO"] = json.dumps(pods)
             env.pop("PYTHONPATH", None)
@@ -149,6 +151,20 @@ class RankAffinityTest(unittest.TestCase):
             )
             trace = cwd / "calls.jsonl"
             return result, [json.loads(line) for line in trace.read_text().splitlines()] if trace.exists() else []
+
+    def test_config_without_pod_info_uses_existing_default_entry(self):
+        for flags, warmup in ((('--dataset_type', 'normal'), False), ((), True),
+                              (('--affinity_warmup',), False)):
+            with self.subTest(flags=flags, warmup=warmup):
+                baseline, expected = self.run_cli(*flags, warmup=warmup, pods=[])
+                result, calls = self.run_cli(*flags, warmup=warmup, omit_pods=True)
+                self.assertEqual(baseline.returncode, 0, baseline.stdout + baseline.stderr)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                # The isolated warmup output directory has a random suffix.
+                for call, expected_call in zip(calls, expected):
+                    work_dir = call['command'].index('--work-dir') + 1
+                    expected_call['command'][work_dir] = call['command'][work_dir]
+                self.assertEqual(calls, expected)
 
     def test_affinity_warmup_routes_prefixes_and_preserves_full_inference(self):
         for workload in ((), ("--length_min", "128", "--length_max", "256"), ("--reverse_dataset",)):

@@ -382,14 +382,15 @@ if __name__ == '__main__':
     dataset_type = args.dataset_type
     seed = args.seed
     dp = args.dp
-    affinity = RankAffinity.from_args(args, POD_INFO, repeat_rate)
+    configured_pods = globals().get("POD_INFO")
+    affinity = RankAffinity.from_args(args, configured_pods, repeat_rate)
     full_affinity = None if args.affinity_warmup else affinity
     running_metrics = None
     if args.list_running:
         from running_metrics import RunningMetrics
 
         running_metrics = RunningMetrics(
-            POD_INFO, MODEL_NAME, globals().get("LIST_RUNNING_RECOMPUTE_COUNTER"),
+            configured_pods, MODEL_NAME, globals().get("LIST_RUNNING_RECOMPUTE_COUNTER"), expected_dp=dp,
         )
     length_mean = args.length_mean
     length_std = args.length_std
@@ -511,10 +512,8 @@ if __name__ == '__main__':
         if prefix_test:
             if affinity and affinity.pods:
                 pod_info = affinity.pods
-            elif not POD_INFO:
-                pod_info = [HOST_IP+":"+HOST_PORT]
             else:
-                pod_info = POD_INFO
+                pod_info = configured_pods or [HOST_IP+":"+HOST_PORT]
             logging.info(f"pod_info: {pod_info}")
             
             logging.info(f"[开始] 前缀数据集测试")
