@@ -30,7 +30,7 @@ class RunningMetricsTest(unittest.TestCase):
                 self.assertEqual(metrics.measure(lambda: log), log)
 
             rows = [json.loads(row) for row in detail.with_name('engine_load_samples.jsonl').read_text().splitlines()]
-        self.assertIn('WARNING:root:[P侧或混部·采样] 可用 DP 2/2（最低 1/2）', logs.output)
+        self.assertIn('INFO:root:[P侧或混部·采样] DP 指标覆盖 2/2（最低 1/2）', logs.output)
         self.assertTrue(any('时长=12.0s running均值=4.00 waiting均值=0.00' in line for line in logs.output))
         self.assertEqual(rows[1]['available_dp'], 1)
         self.assertIsNone(rows[1]['running'])
@@ -73,7 +73,7 @@ class RunningMetricsTest(unittest.TestCase):
                 self.assertEqual(metrics.measure(run_stage), log)
 
             rows = [json.loads(row) for row in detail.with_name('engine_load_samples.jsonl').read_text().splitlines()]
-        self.assertIn('WARNING:root:[P侧或混部·采样] 可用 DP 1/2', logs.output)
+        self.assertIn('WARNING:root:[P侧或混部·采样] DP 指标覆盖 1/2（未采齐）', logs.output)
         self.assertTrue(any('平台] 时长=N/A' in line and '全量抢占=N/A' in line for line in logs.output))
         self.assertEqual(rows[0]['expected_dp'], 2)
         self.assertTrue(any(row['available_dp'] == 1 for row in rows[1:]))

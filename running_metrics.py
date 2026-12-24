@@ -100,15 +100,21 @@ class RunningMetrics:
                 coverage = [available for timestamp, _, available in totals if window[0] <= timestamp < window[1]]
                 spans = _load_spans(totals, window)
                 ramp, platform = load_phases(spans)
-                reason = None if platform else "未观测到持续平台" if spans else "缺少有效引擎采样"
+                reason = None if platform else "未观测到持续平台" if spans else "缺少完整引擎采样"
                 _save_samples(detail_path, totals, window, expected_dp)
         except Exception:
             logging.debug("引擎爬坡或平台统计不可用", exc_info=True)
         available = coverage[-1] if coverage else 0
         minimum = min(coverage, default=0)
-        suffix = f"（最低 {minimum}/{expected_dp}）" if minimum < available else ""
-        log_coverage = logging.warning if minimum < expected_dp else logging.info
-        log_coverage("[P侧或混部·采样] 可用 DP %d/%d%s", available, expected_dp, suffix)
+        notes = []
+        if minimum < available:
+            notes.append(f"最低 {minimum}/{expected_dp}")
+        complete = expected_dp in coverage
+        if not complete:
+            notes.append("未采齐")
+        suffix = f"（{'，'.join(notes)}）" if notes else ""
+        log_coverage = logging.info if complete else logging.warning
+        log_coverage("[P侧或混部·采样] DP 指标覆盖 %d/%d%s", available, expected_dp, suffix)
         preemptions = _counter_delta(counters, PREEMPTIONS, engines, expected_dp)
         recomputes = _counter_delta(counters, self.recompute_counter, engines, expected_dp)
         busy = any(any(before.get(name, {}).values()) for name in (RUNNING, WAITING))
