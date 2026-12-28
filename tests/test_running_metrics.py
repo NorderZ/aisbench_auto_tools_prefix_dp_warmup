@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from threading import Event
 from time import perf_counter
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from running_metrics import PREEMPTIONS, RUNNING, WAITING, RunningMetrics
 
@@ -78,3 +78,44 @@ class RunningMetricsTest(unittest.TestCase):
         self.assertEqual(rows[0]['expected_dp'], 2)
         self.assertTrue(any(row['available_dp'] == 1 for row in rows[1:]))
         self.assertTrue(all(row['running'] is None and row['waiting'] is None for row in rows[1:]))
+
+    def test_decode_uses_own_engines_in_same_run_and_window(self):
+        metrics = RunningMetrics(['p:8000'], 'test', d_pods=['d:8000'], expected_dp=1)
+        p = snapshot('0')
+        d = snapshot(*map(str, range(8)))
+        stage = Mock()
+
+        def poll(pod, started, stop):
+            return {i: (started + i + 0.1, p if pod == 'p:8000' else d) for i in range(14)}
+
+        with TemporaryDirectory() as directory:
+            log = Path(directory) / 'aisbench.log'
+            detail = log.with_name('test_details.jsonl')
+            stage.return_value = log
+            with patch('running_metrics.perf_counter', side_effect=(100, 114)), \
+                    patch('running_metrics.request_window', return_value=(detail, (100, 113.5))) as window, \
+                    patch.object(metrics, '_read_pod', side_effect=lambda pod: p if pod == 'p:8000' else d), \
+                    patch.object(metrics, '_poll_pod', side_effect=poll), \
+                    self.assertLogs(level='INFO') as logs:
+                self.assertEqual(metrics.measure(stage), log)
+                stage.assert_called_once_with()
+                window.assert_called_once()
+            for suffix, count in [('', 1), ('_d', 8)]:
+                rows = detail.with_name(f'engine_load_samples{suffix}.jsonl').read_text().splitlines()
+                self.assertEqual(json.loads(rows[0])['expected_dp'], count)
+                self.assertEqual(json.loads(rows[1])['running'], count * 2)
+            self.assertEqual(len(logs.output), 6)
+            self.assertIn('[P侧或混部·采样] DP 指标覆盖 1/1', logs.output[0])
+            self.assertIn('[D侧·采样] DP 指标覆盖 8/8', logs.output[3])
+            self.assertIn('[D侧·爬坡]', logs.output[4])
+            self.assertIn('[D侧·平台] 时长=13.0s running均值=16.00', logs.output[5])
+
+    def test_missing_decode_scrapes_do_not_invalidate_prefill(self):
+        metrics = RunningMetrics(['p:8000'], 'test', d_pods=['d:8000'])
+        with patch.object(metrics, '_read_pod', side_effect=lambda pod: snapshot('0') if pod == 'p:8000' else {}), \
+                patch.object(metrics, '_poll_pod', return_value={}), \
+                patch('running_metrics.request_window', side_effect=ValueError), self.assertLogs(level='INFO') as logs:
+            self.assertEqual(metrics.measure(lambda: 'run.log'), 'run.log')
+        self.assertIn('全量抢占=0', logs.output[2])
+        self.assertIn('[D侧·采样] DP 指标覆盖 N/A', logs.output[3])
+        self.assertIn('全量抢占=N/A', logs.output[5])

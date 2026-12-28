@@ -21,7 +21,7 @@ INTERVAL = 1.0
 
 
 class RunningMetrics:
-    def __init__(self, pods, model_name, recompute_counter=None, *, expected_dp=1):
+    def __init__(self, pods, model_name, recompute_counter=None, *, expected_dp=1, d_pods=None):
         self.pods = tuple(dict.fromkeys(_pod_authority(pod) for pod in (pods or ())))
         if not self.pods or not model_name:
             raise ValueError("--list-running 需要在 config.py 中配置 POD_INFO 和 MODEL_NAME")
@@ -30,6 +30,18 @@ class RunningMetrics:
             or recompute_counter in (PREEMPTIONS, "vllm:prompt_tokens_recomputed_total")
         ):
             raise ValueError("LIST_RUNNING_RECOMPUTE_COUNTER 必须是单独统计抢占后重算尝试的 counter")
+        self.d_pods = ()
+        self.d_error = None
+        if d_pods:
+            try:
+                if not isinstance(d_pods, (list, tuple)):
+                    raise ValueError("需要 host:port 列表")
+                targets = tuple(_pod_authority(pod) for pod in d_pods)
+                if len(set(targets)) != len(targets) or set(targets).intersection(self.pods):
+                    raise ValueError("D 地址重复或与 POD_INFO 重叠")
+                self.d_pods = targets
+            except (TypeError, ValueError) as error:
+                self.d_error = f"D_METRICS_PODS 配置无效：{error}"
         self.model_name = model_name
         self.expected_dp = expected_dp
         self.recompute_counter = recompute_counter
@@ -60,18 +72,44 @@ class RunningMetrics:
         shared_log = Path("aisbench.log")
         offset = shared_log.stat().st_size if shared_log.exists() else 0
         stop = Event()
-        with ThreadPoolExecutor(max_workers=len(self.pods)) as pool:
-            before = _merge_snapshots(self.pods, pool.map(self._read_pod, self.pods))
+        # One execution and one clock for both roles. Aggregate each role separately.
+        targets = self.pods + self.d_pods
+        with ThreadPoolExecutor(max_workers=len(targets)) as pool:
+            before = list(pool.map(self._read_pod, targets))
             started = perf_counter()
-            workers = [pool.submit(self._poll_pod, pod, started, stop) for pod in self.pods]
+            workers = [pool.submit(self._poll_pod, pod, started, stop) for pod in targets]
             try:
                 stage_log = run_stage()
             finally:
                 ended = perf_counter()
                 stop.set()
             per_pod = [worker.result() for worker in workers]
-            after = _merge_snapshots(self.pods, pool.map(self._read_pod, self.pods))
+            after = list(pool.map(self._read_pod, targets))
 
+        timing = None
+        try:
+            log_offset = offset if Path(stage_log) == shared_log else 0
+            detail_path, window = request_window(stage_log, log_offset)
+            if started <= window[0] < window[1] <= ended:
+                timing = detail_path, window
+        except Exception:
+            logging.debug("请求时间窗不可用", exc_info=True)
+
+        split = len(self.pods)
+        self._report(self.pods, before[:split], per_pod[:split], after[:split], started, ended, timing)
+        if self.d_pods:
+            self._report(self.d_pods, before[split:], per_pod[split:], after[split:], started, ended, timing,
+                         decode=True)
+        elif self.d_error:
+            logging.warning("[D侧·采样] DP 指标覆盖 N/A（%s）", self.d_error)
+            for line in format_load_summary(None, None, None, None, label="D侧"):
+                logging.info("%s", line)
+        return stage_log
+
+    def _report(self, pods, before, per_pod, after, started, ended, timing, *, decode=False):
+        label = "D侧" if decode else "P侧或混部"
+        before = _merge_snapshots(pods, before)
+        after = _merge_snapshots(pods, after)
         samples = []
         last_tick = max((tick for pod_samples in per_pod for tick, (finished, _) in pod_samples.items()
                          if finished <= ended), default=-1)
@@ -83,30 +121,35 @@ class RunningMetrics:
                 if finished <= ended:
                     timestamp = max(timestamp, finished)
                 snapshots.append(snapshot if finished <= ended else {})
-            samples.append((timestamp, _merge_snapshots(self.pods, snapshots)))
+            samples.append((timestamp, _merge_snapshots(pods, snapshots)))
 
         counters = [before, *(snapshot for _, snapshot in samples), after]
         engines = {key for snapshot in counters for values in snapshot.values() for key in values}
         by_pod = Counter(pod for pod, _ in engines)
-        expected_dp = max(self.expected_dp, sum(max(1, by_pod[pod]) for pod in self.pods))
+        # A D endpoint may expose many engines. Never assume the P rank count applies.
+        observed = sum(max(1, by_pod[pod]) for pod in pods)
+        expected_dp = observed if decode else max(self.expected_dp, observed)
         totals = _aggregate_samples(samples, engines, expected_dp)
         coverage = [available for _, _, available in totals]
-        ramp = platform = None
+        ramp = platform = first_active = None
         reason = "请求时间窗不可用"
-        try:
-            log_offset = offset if Path(stage_log) == shared_log else 0
-            detail_path, window = request_window(stage_log, log_offset)
-            if started <= window[0] < window[1] <= ended:
-                coverage = [available for timestamp, _, available in totals if window[0] <= timestamp < window[1]]
-                spans = _load_spans(totals, window)
-                ramp, platform = load_phases(spans)
-                reason = None if platform else "未观测到持续平台" if spans else "缺少完整引擎采样"
-                _save_samples(detail_path, totals, window, expected_dp)
-        except Exception:
-            logging.debug("引擎爬坡或平台统计不可用", exc_info=True)
+        if timing:
+            detail_path, window = timing
+            coverage = [available for timestamp, _, available in totals if window[0] <= timestamp < window[1]]
+            spans = _load_spans(totals, window)
+            ramp, platform = load_phases(spans)
+            if decode:
+                first_active = next((s.start - window[0] for s in spans if s.running or s.waiting), None)
+            reason = None if platform else "未观测到持续平台" if spans else "缺少完整引擎采样"
+            try:
+                _save_samples(detail_path, totals, window, expected_dp, decode=decode)
+            except OSError:
+                logging.warning("%s逐秒采样文件写入失败", label, exc_info=True)
         available = coverage[-1] if coverage else 0
         minimum = min(coverage, default=0)
         notes = []
+        if decode:
+            notes.append("按观测引擎" if len(by_pod) == len(pods) else "部分端点无数据，分母为下限")
         if minimum < available:
             notes.append(f"最低 {minimum}/{expected_dp}")
         complete = expected_dp in coverage
@@ -114,13 +157,22 @@ class RunningMetrics:
             notes.append("未采齐")
         suffix = f"（{'，'.join(notes)}）" if notes else ""
         log_coverage = logging.info if complete else logging.warning
-        log_coverage("[P侧或混部·采样] DP 指标覆盖 %d/%d%s", available, expected_dp, suffix)
+        if decode and not engines:
+            log_coverage("[D侧·采样] DP 指标覆盖 N/A（未观测到目标模型的引擎）")
+        else:
+            log_coverage("[%s·采样] DP 指标覆盖 %d/%d%s", label, available, expected_dp, suffix)
         preemptions = _counter_delta(counters, PREEMPTIONS, engines, expected_dp)
         recomputes = _counter_delta(counters, self.recompute_counter, engines, expected_dp)
         busy = any(any(before.get(name, {}).values()) for name in (RUNNING, WAITING))
-        for line in format_load_summary(ramp, platform, preemptions, recomputes, reason=reason, busy=busy):
-            logging.info("%s", line)
-        return stage_log
+        ramp_line, platform_line = format_load_summary(
+            ramp, platform, preemptions, recomputes, reason=reason, busy=busy, label=label)
+        if decode and first_active is not None:
+            ramp_line += f" 首次活跃=+{first_active:.1f}s"
+            if platform:
+                start = first_active + ramp.seconds
+                platform_line += f" 平台区间=+{start:.1f}~{start + platform.seconds:.1f}s"
+        logging.info("%s", ramp_line)
+        logging.info("%s", platform_line)
 
 
 def _parse_snapshot(text, names, model_name):
@@ -174,8 +226,8 @@ def _load_spans(totals, window):
     return spans
 
 
-def _save_samples(detail_path, totals, window, expected_dp):
-    path = detail_path.with_name("engine_load_samples.jsonl")
+def _save_samples(detail_path, totals, window, expected_dp, *, decode=False):
+    path = detail_path.with_name("engine_load_samples_d.jsonl" if decode else "engine_load_samples.jsonl")
     with path.open("w", encoding="utf-8") as output:
         print(json.dumps({"drain_start_s": window[1] - window[0], "expected_dp": expected_dp}), file=output)
         for timestamp, counts, available in totals:

@@ -32,3 +32,7 @@ OUTPUT_DIR = "./outputs/default"
 # PD分离场景请填写各个P节点的IP和对应dp域的port
 # POD_INFO = ["141.xx.xx.11:8000","141.xx.xx.12:8000"]
 POD_INFO = []
+
+# 可选。仅 --list-running 在正式阶段读取这些 D 端点的 /metrics。
+# 单地址可暴露多个 engine。不要与 POD_INFO 重复或填写同一组指标的多个副本。
+D_METRICS_PODS = []

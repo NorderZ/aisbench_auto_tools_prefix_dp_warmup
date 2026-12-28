@@ -313,7 +313,7 @@ curl -s http://{ip_address}:{port}/metrics | grep prefix
 
 空列表或单地址时，如果 `--dp > 1`，请求带 `X-data-parallel-rank`，服务入口必须支持该 header。单 DP 和逐 DP 地址直连无需该 header。填写地址时使用 `host:port` 或 `[IPv6]:port`。Motor 的 PD 分离部署应填写提供 chat API 和 `/metrics` 的 P 侧 DP 端点。多地址且某些地址内部还有多个 DP 的混合布局超出当前自动路由支持范围。
 
-每个前缀只生成一条预热数据，发送给 rank `i % dp`。预热并发上限为 DP 数。前缀数除以 DP 数有余数时，从 rank 0 开始分配剩余前缀。例如 10 个前缀、8 个 DP 时，rank 0 和 1 各预热 2 个，其余各预热 1 个。前缀少于 DP 数时，只预热前 `prefix_num` 个 rank。预热验证通过后，全量阶段沿用原数据集、请求顺序、推理入口和 AISBench 命令，由服务端负责调度。
+每个前缀只生成一条预热数据，发送给 rank `i % dp`。预热并发上限为 DP 数。建议前缀数为 DP 数的整数倍以均分预热。有余数时给出提示，从 rank 0 开始分配剩余前缀。例如 10 个前缀、8 个 DP 时，rank 0 和 1 各预热 2 个，其余各预热 1 个。前缀少于 DP 数时，只预热前 `prefix_num` 个 rank。预热验证通过后，全量阶段沿用原数据集、请求顺序、推理入口和 AISBench 命令，由服务端负责调度。
 
 例如，DP=8、16 个前缀、16 并发，每个 rank 预热 2 个前缀，全量阶段一共发送 64 条请求。
 
@@ -335,9 +335,35 @@ python3 aisbench_test.py --dataset_type prefix_cache --affinity_warmup \
 
 定向预热日志和 AISBench 产物写到 `OUTPUT_DIR/rank-warmup-*`。预热退出失败、缺少性能汇总或请求明细缺失、重复或失败时，工具停止本轮。全量结果沿用原输出位置。预热依赖 AISBench 提供样本索引和性能请求明细，接口基线为 AISBench `5ea3efc` 和 mmengine 0.10.7。
 
-## 查看 P 侧或混部的 running 和 waiting
+## 查看 P 侧或混部及可选 D 侧的 running 和 waiting
 
-在性能命令中追加 `--list-running`。PD 分离时 `POD_INFO` 只填写 P 端点，混部时填写混部引擎端点。`MODEL_NAME` 应与指标的同名标签一致。输出合计对应所配置引擎的范围，PD 分离下的 D 节点并发需单独观测。开关可独立于 `--affinity_warmup` 使用。内部 DP 可配置单个端点，前提是其 `/metrics` 提供全部目标 DP 的 `engine` 序列。
+在性能命令中追加 `--list-running`。PD 分离时 `POD_INFO` 只填写 P 端点，混部时填写混部引擎端点。`MODEL_NAME` 应与指标的同名标签一致。输出合计对应所配置引擎的范围，PD 分离时 `--dp` 填 P 的 DP 数，D 节点只需另配 `D_METRICS_PODS`。开关可独立于 `--affinity_warmup` 使用。内部 DP 可配置单个端点，前提是其 `/metrics` 提供全部目标 DP 的 `engine` 序列。
+
+### PD 分离示例
+
+```python
+# config.py，推理入口仍按原配置指向 PD proxy
+POD_INFO = ["p-host:18100"]
+D_METRICS_PODS = ["d-host:18101"]
+```
+
+```bash
+python3 aisbench_test.py --dataset_type prefix_cache --prefix_test --list-running \
+  --dp 1 --prefix_num 8 --concurrency 8 --data_num 32 --repeat_rate 1 \
+  --input_len 131072 --output_len 1024 --test_type stream --seed 42
+```
+
+P DP1 不需要定向预热。D 地址只用于读指标，不能加入 P 的预热列表。关闭 `--list-running` 不访问 D 指标。字段缺省或为空时仍只输出原来的 P 侧或混部三行。启用后在同一次全量测试中独立采集 D，追加三行，例如：
+
+```text
+[D侧·采样] DP 指标覆盖 8/8（按观测引擎）
+[D侧·爬坡] 耗时=12.0s running均值=7.50 waiting均值=0.25 waiting峰值=2 首次活跃=+1.0s
+[D侧·平台] 时长=68.0s running均值=15.80 waiting均值=0.40 全量抢占=0 全量重算=N/A 平台区间=+13.0~81.0s
+```
+
+D 分母取本轮按地址和 engine 观测到的引擎数，每个端点至少计一个。请避免配置同一组指标的多个副本。单地址可包含多个 engine，始终没有暴露的引擎无法自动发现。采样缺失或未形成平台时相应项为 N/A，不影响其他侧的有效结果。P 和 D 分别选择最高持续平台，起止可能不同。D 的时间偏移相对正式首发，逐秒文件 `engine_load_samples_d.jsonl` 与 P 的 `engine_load_samples.jsonl` 共用时间原点，可按秒查看 D 低负载时 P 是否同时排队。
+
+### 统计口径
 
 工具只在全量压测时独立轮询各端点，目标间隔约 1 秒。`[P侧或混部·采样] DP 指标覆盖 8/8` 表示发压窗口最后一轮同时读到 running 和 waiting 的 DP 数，窗口内曾低于末次值时附上最低值，例如 `DP 指标覆盖 8/8（最低 7/8）`。分母至少覆盖 `--dp` 和各端点观测到的引擎，每个端点至少计一个。覆盖数衡量 `/metrics` 采样完整性。窗口内始终未采齐才打采样告警，推理成功与否以 AISBench 请求结果为准。采样完整后可恢复全 DP 合计，部分采样不会计入平台。
 

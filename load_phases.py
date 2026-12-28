@@ -104,7 +104,7 @@ def _stats(spans, seconds):
     return PhaseStats(seconds, running, waiting, max(span.waiting for span in spans))
 
 
-def format_load_summary(ramp, platform, preemptions, recomputes, *, reason=None, busy=False):
+def format_load_summary(ramp, platform, preemptions, recomputes, *, reason=None, busy=False, label="P侧或混部"):
     def fmt(value, precision):
         return "N/A" if value is None else format(value, precision)
 
@@ -114,12 +114,12 @@ def format_load_summary(ramp, platform, preemptions, recomputes, *, reason=None,
     ramp = ramp or PhaseStats(None, None, None, None)
     platform = platform or PhaseStats(None, None, None, None)
     ramp_line = (
-        f"[P侧或混部·爬坡] 耗时={duration(ramp.seconds)} "
+        f"[{label}·爬坡] 耗时={duration(ramp.seconds)} "
         f"running均值={fmt(ramp.running, '.2f')} waiting均值={fmt(ramp.waiting, '.2f')} "
         f"waiting峰值={fmt(ramp.waiting_peak, 'd')}"
     )
     platform_line = (
-        f"[P侧或混部·平台] 时长={duration(platform.seconds)} running均值={fmt(platform.running, '.2f')} "
+        f"[{label}·平台] 时长={duration(platform.seconds)} running均值={fmt(platform.running, '.2f')} "
         f"waiting均值={fmt(platform.waiting, '.2f')} "
         f"全量抢占={fmt(preemptions, 'd')} 全量重算={fmt(recomputes, 'd')}"
     )

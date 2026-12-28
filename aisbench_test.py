@@ -39,7 +39,7 @@ def parse_arguments():
     affinity.add_argument("--rank_affinity", action="store_true", help=argparse.SUPPRESS)
     affinity.add_argument("--pod_affinity", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--list-running", action="store_true",
-                        help="summarize running, waiting, preemptions and recompute across POD_INFO during the full test")
+                        help="summarize engine load for POD_INFO and optional D_METRICS_PODS during the full test")
     parser.add_argument("--length_mean", type=int, default=None, help="gaussian mean for variable length")
     parser.add_argument("--length_std", type=float, default=None, help="gaussian std for variable length")
     parser.add_argument("--length_min", type=int, default=None, help="min length for uniform range or gaussian clip")
@@ -391,6 +391,7 @@ if __name__ == '__main__':
 
         running_metrics = RunningMetrics(
             configured_pods, MODEL_NAME, globals().get("LIST_RUNNING_RECOMPUTE_COUNTER"), expected_dp=dp,
+            d_pods=globals().get("D_METRICS_PODS"),
         )
     length_mean = args.length_mean
     length_std = args.length_std
