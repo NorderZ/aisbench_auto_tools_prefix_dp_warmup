@@ -5,8 +5,8 @@
 | 项目 | 当前信息 |
 | --- | --- |
 | 仓库 | [NorderZ/aisbench_auto_tools_prefix_dp_warmup](https://github.com/NorderZ/aisbench_auto_tools_prefix_dp_warmup) |
-| 接力分支 | `dev/list-running-stable-window` |
-| 开发基线 | `dev/rank-affinity-minimal-20261218 @ de0f78b` |
+| 接力分支 | `latest` |
+| 开发基线 | `latest @ 05d0c73` |
 
 进入接力分支对应的 checkout，确认当前分支和提交，再配置 `POD_INFO` 运行压测。
 
@@ -18,20 +18,20 @@ git log -4 --oneline
 如果要在另一台机器上检出，可从本地目录导出 Git bundle，将文件传给接力方，再从该文件克隆分支。
 
 ```bash
-git bundle create /tmp/aisbench-list-running-stable.bundle dev/list-running-stable-window
+git bundle create /tmp/aisbench-list-running-stable.bundle latest
 # 在收到 bundle 的机器运行
-git clone --branch dev/list-running-stable-window /path/to/aisbench-list-running-stable.bundle aisbench-review
+git clone --branch latest /path/to/aisbench-list-running-stable.bundle aisbench-review
 ```
 
-运行时可单独开启 `--list-running`。PD 分离时在 `POD_INFO` 中只填 P 端点，混部时填写混部引擎端点。`MODEL_NAME` 要与端点指标标签一致。打印值合计的是配置范围内的引擎负载，D 节点并发需单独观测。
+运行时可单独开启 `--list-running`。PD 分离时在 `POD_INFO` 中只填 P 端点，混部时填写混部引擎端点。`MODEL_NAME` 要与端点指标标签一致。打印值合计的是配置范围内的引擎负载，可选配置 `D_METRICS_PODS`，同次全量采集 D 侧并单列三行结果，逐秒样本保存到 `engine_load_samples_d.jsonl`。
 
 ## 先跑一档
 
-沿用现有 `config.py` 和实验参数，追加 `--list-running`。下面用协调器入口演示单独开启观测。
+沿用现有 `config.py` 和实验参数，追加 `--list-running`。以下示例对应 P DP1。仅预热亲和和全程亲和都要求前缀数是 DP 的正整数倍。
 
 ```bash
 python3 -u aisbench_test.py --dataset_type prefix_cache --prefix_test \
-  --dp 8 --prefix_num 8 --concurrency 8 --data_num 32 \
+  --dp 1 --prefix_num 8 --concurrency 8 --data_num 32 \
   --input_len 131072 --output_len 1024 --repeat_rate 1.0 \
   --list-running
 ```
@@ -43,9 +43,12 @@ python3 -u aisbench_test.py --dataset_type prefix_cache --prefix_test \
 ## 预期日志与验证
 
 ```text
-[P侧或混部·采样] DP 指标覆盖 8/8
+[P侧或混部·采样] DP 指标覆盖 1/1
 [P侧或混部·爬坡] 耗时=3.0s running均值=2.00 waiting均值=2.33 waiting峰值=5
 [P侧或混部·平台] 时长=20.0s running均值=4.00 waiting均值=4.00 全量抢占=0 全量重算=N/A
+[D侧·采样] DP 指标覆盖 8/8（按观测引擎）
+[D侧·爬坡] 耗时=5.0s running均值=3.00 waiting均值=0.00 waiting峰值=0 首次活跃=+1.0s
+[D侧·平台] 时长=20.0s running均值=8.00 waiting均值=0.00 全量抢占=0 全量重算=N/A 平台区间=+6.0~26.0s
 ```
 
 1. 保留 `--prefix_test` 跑一轮。监控在 full 子进程边界内启动，full 返回后输出 DP 指标覆盖、爬坡和平台。原有 HBM 命中率采集照常执行。

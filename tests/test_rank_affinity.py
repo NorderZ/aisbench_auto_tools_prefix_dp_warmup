@@ -192,8 +192,8 @@ class RankAffinityTest(unittest.TestCase):
                                    str(index % 2), "text"])
             self.assertEqual(row, warmup["routes"][index % 4])
 
-    def test_affinity_warmup_accepts_partial_rank_round_and_zero_repeat_rate(self):
-        flags = ("--prefix_num", "3", "--concurrency", "3", "--repeat_rate", "0")
+    def test_affinity_warmup_accepts_zero_repeat_rate(self):
+        flags = ("--prefix_num", "2", "--concurrency", "3", "--repeat_rate", "0")
         baseline, baseline_calls = self.run_cli(*flags, warmup=False)
         self.assertEqual(baseline.returncode, 0, baseline.stdout + baseline.stderr)
         result, (warmup, full) = self.run_cli("--affinity_warmup", *flags)
@@ -203,8 +203,19 @@ class RankAffinityTest(unittest.TestCase):
         self.assertEqual(warmup["routes"], [
             ["", "http://127.0.0.1:8100/v1/chat/completions", None, "stream"],
             ["", "http://[::1]:8101/v1/chat/completions", None, "stream"],
-            ["", "http://127.0.0.1:8100/v1/chat/completions", None, "stream"],
         ])
+
+    def test_all_affinity_modes_require_even_prefix_distribution(self):
+        for flag in ("--affinity_warmup", "--rank_affinity", "--pod_affinity"):
+            for n in ("1", "3"):
+                with self.subTest(flag=flag, prefix_num=n):
+                    result, calls = self.run_cli(flag, "--prefix_num", n)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("整数倍", result.stderr)
+                    self.assertEqual(calls, [])
+        result, calls = self.run_cli("--prefix_num", "3")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(calls), 2)
 
     def test_affinity_auto_routes_zero_or_one_pod_through_one_endpoint(self):
         for pods, address in (([], "127.0.0.1:8000"), (["[::1]:8101"], "[::1]:8101")):

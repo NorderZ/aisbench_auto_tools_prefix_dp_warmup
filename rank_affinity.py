@@ -25,15 +25,12 @@ class RankAffinity:
             raise ValueError("亲和模式不支持 --test_accuracy")
         if args.dp < 1 or args.prefix_num < 1 or args.data_num < 1:
             raise ValueError("亲和模式需要正整数 --dp、--prefix_num 和 --data_num")
-        if args.affinity_warmup and args.prefix_num % args.dp:
-            base, extra = divmod(args.prefix_num, args.dp)
-            logging.warning("亲和预热未均分：前 %d 个 rank 各 %d 条，其余各 %d 条。均分需 --prefix_num 为 --dp 的整数倍",
-                            extra, base + 1, base)
+        if args.prefix_num % args.dp:
+            raise ValueError(f"亲和模式要求 --prefix_num ({args.prefix_num}) 是 --dp ({args.dp}) 的整数倍，"
+                             "PD 分离时 --dp 填 P 侧 DP 数")
         if not args.affinity_warmup:
             if args.reverse_dataset:
                 raise ValueError("全量亲和路由不支持 --reverse_dataset")
-            if args.prefix_num % args.dp:
-                raise ValueError("全量亲和路由要求 --prefix_num 是 --dp 的整数倍")
             if repeat_rate <= 0:
                 raise ValueError("全量亲和路由要求 --repeat_rate 大于 0")
 

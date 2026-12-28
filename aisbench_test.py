@@ -32,10 +32,10 @@ def parse_arguments():
     parser.add_argument("--repeat_rate", type=str, default="0", help="dataset repeat rate")
     parser.add_argument("--prefix_test", action='store_true', default=False, help="test prefix dataset firstly")
     parser.add_argument("--seed", type=int, default=1, help="dataset random seed")
-    parser.add_argument("--dp", type=int, default=1, help="dp size")
+    parser.add_argument("--dp", type=int, default=1, help="P DP size in disaggregated mode, otherwise colocated DP size")
     affinity = parser.add_mutually_exclusive_group()
     affinity.add_argument("--affinity_warmup", action="store_true",
-                          help="warm up each prefix on its assigned DP rank and use standard routing for the full run")
+                          help="warm up evenly (--prefix_num must be a multiple of --dp), keep standard full routing")
     affinity.add_argument("--rank_affinity", action="store_true", help=argparse.SUPPRESS)
     affinity.add_argument("--pod_affinity", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--list-running", action="store_true",
@@ -75,6 +75,11 @@ def create_gsm8k_dataset(dataset_type, input_len, data_num, model_path, dataset_
     base_name = os.path.basename(os.path.normpath(model_path))
     if dataset_type == "prefix_cache":
         prefix_copies = 1 if affinity else dp
+        if repeat_rate >= 1 and prefix_copies > 0 and data_num < prefix_copies * prefix_num:
+            covered = (data_num + prefix_copies - 1) // prefix_copies
+            if covered < prefix_num:
+                logging.warning("按当前副本顺序，正式请求最多覆盖 %d/%d 个前缀，请核对 --dp 和 --data_num",
+                                covered, prefix_num)
         prefix_jsonl_path, dataset_jsonl_path = create_multi_prefix_dataset(model_path,input_len,data_num,dataset_path,1,prefix_copies,repeat_rate,seed,prefix_num,
                                                                              length_mean, length_std, length_min, length_max,
                                                                              single_copy_warmup=single_copy_warmup)
